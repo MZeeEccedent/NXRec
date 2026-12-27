@@ -1,1 +1,77 @@
 # NXRec
+
+Long gameplay recording for Nintendo Switch on Atmosphère. No PC, no capture card, no 30-second limit.
+
+NXRec records straight to the microSD card, shows a small on-screen timer capsule so you always know it is running, and ships with a gallery app to watch, manage and share your videos on the console.
+
+## Features
+
+**Recorder (sysmodule)**
+- 720p30 H.264 video with AAC game audio, saved as MKV
+- Timer limit from 30 seconds to 1 hour, or unlimited
+- File split from 30 seconds to 30 minutes, plus automatic split below the FAT32 4 GB limit
+- Pause and resume
+- Stops by itself when free space drops under 1 GB or nothing new arrives for 2 minutes
+- Recordings are sorted into month folders
+
+**HUD overlay (Tesla / Ultrahand)**
+- Movable capsule with touch start, stop and pause, in three sizes
+- Record/pause button pairs, including hold-to-trigger choices
+- Choose whether NXRec appears in the video: none, capsule only, or all
+- English and Indonesian
+
+**Gallery (homebrew app)**
+- Plays recordings on the console
+- Browse by month, by game, or all at once; newest or oldest first
+- Three grid sizes
+- Send a video to your phone over Wi-Fi with a QR code
+
+## Requirements
+- Nintendo Switch running Atmosphère (developed on firmware 23.0.1, Atmosphère 1.12.3)
+- Ultrahand Overlay or Tesla Menu, with nx-ovlloader
+
+## Install
+1. Download the latest release.
+2. Copy the `atmosphere` and `switch` folders to the root of your microSD card.
+3. Reboot the console.
+
+## Controls
+| Action | Default |
+| --- | --- |
+| Start / stop recording | L + R + Up, or tap the capsule |
+| Pause / resume | L + R + Down, or tap the capsule |
+| Open / close the NXRec menu | L + R + Left |
+| Close the overlay | Press both sticks (L3 + R3) |
+
+Recordings are saved to `videos/NXRec/YYYY-MM/`. Closing the overlay does not stop a recording.
+
+## Known limitations
+- Output is limited to the console's own recorder: 720p at 30 fps.
+- Ultrahand menus can appear in the video.
+- Some games block video capture and cannot be recorded.
+- Only one program can use the recorder service at a time, so do not run NXRec together with SwitchStudio, SysDVR or similar tools.
+- Some game names may show as an ID in the gallery. Recordings made before v0.4.5 have no game information.
+
+## Building
+With devkitPro (devkitA64, libnx, SDL2, SDL2_ttf and FFmpeg portlibs):
+
+```
+make
+```
+
+The result is in `dist/`. GitHub Actions can also build it (see `.github/workflows`).
+
+## Credits
+- [SwitchStudio](https://github.com/angekko/SwitchStudio) by angekko: the recording core NXRec is derived from
+- [libtesla](https://github.com/WerWolv/libtesla) by WerWolv
+- [vo-aacenc](https://github.com/mstorsjo/vo-aacenc) by VisualOn (Apache 2.0)
+- [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki (MIT)
+- [stb_truetype](https://github.com/nothings/stb) by Sean Barrett
+
+## License
+GPL-3.0. See [LICENSE](LICENSE).
+
+## Disclaimer
+Homebrew for consoles you own. Not affiliated with Nintendo. Use at your own risk; modded consoles can be banned from online services.
+
+Made by MZee.

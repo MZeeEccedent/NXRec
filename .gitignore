@@ -1,0 +1,12 @@
+dist/
+build/
+*.o
+*.d
+*.elf
+*.nacp
+*.nro
+*.nso
+*.nsp
+*.npdm
+*.ovl
+*.map
