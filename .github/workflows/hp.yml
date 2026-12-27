@@ -1,4 +1,4 @@
-name: Build dari zip
+name: Build NXRec
 on: workflow_dispatch
 jobs:
   build:
@@ -7,10 +7,9 @@ jobs:
       image: devkitpro/devkita64:latest
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y unzip
-      - run: unzip "$(ls NXRec-v*.zip | sort -V | tail -1)" -d src && make -C src
+      - run: make
       - uses: actions/upload-artifact@v4
         with:
           name: NXRec
-          path: src/dist
+          path: dist
           include-hidden-files: true
