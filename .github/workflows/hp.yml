@@ -1,0 +1,16 @@
+name: Build dari zip
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y unzip
+      - run: unzip NXRec.zip -d src && make -C src
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NXRec
+          path: src/dist
+          include-hidden-files: true
