@@ -1,5 +1,8 @@
 name: Update source
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    paths: ['NXRec-v*.zip']
 permissions:
   contents: write
 jobs:
