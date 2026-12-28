@@ -52,6 +52,15 @@ Recordings are saved to `videos/NXRec/YYYY-MM/`. Closing the overlay does not st
 - Only one program can use the recorder service at a time, so do not run NXRec together with SwitchStudio, SysDVR or similar tools.
 - Some game names may show as an ID in the gallery. Recordings made before v0.4.5 have no game information.
 
+## Optional: record games that block capture
+Some games disable video recording. You can try [dvr-patches](https://github.com/exelix11/dvr-patches/releases) by exelix11:
+
+1. Download the release that matches your firmware.
+2. Merge it into `/atmosphere/exefs_patches/` on the SD card.
+3. Reboot.
+
+It is experimental and third-party: it may not work with every game, and may cause crashes or lower performance. Use at your own risk.
+
 ## Building
 With devkitPro (devkitA64, libnx, SDL2, SDL2_ttf and FFmpeg portlibs):
 
