@@ -18,12 +18,15 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Movable capsule with touch start, stop and pause, in three sizes
 - Record/pause button pairs, including hold-to-trigger choices
 - Choose whether NXRec appears in the video: none, capsule only, or all
+- Adjustable transparency for the menu and the capsule
 - English and Indonesian
 
 **Gallery (homebrew app)**
 - Plays recordings on the console
 - Browse by month, by game, or all at once; newest or oldest first
 - Three grid sizes
+- Dark, light and OLED black themes with three accent colors
+- Clean player screen: show or hide the controls with a tap
 - Send a video to your phone over Wi-Fi with a QR code
 
 ## Requirements

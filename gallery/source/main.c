@@ -1,5 +1,6 @@
 // NXRec Gallery by MZee: browse, play, delete and send recordings to a phone.
 #include <dirent.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -25,6 +26,7 @@ static const Grid GRIDS[3] = {        // small, medium, large
     { 3, 2, 405, 296, 384, 216 },     // comfortable on a TV
 };
 static int g_grid = 1, g_view = VIEW_MONTH, g_oldest = 0;
+static int g_theme, g_accent;          // theme: 0 dark, 1 light, 2 OLED black
 #define COLS (GRIDS[g_grid].cols)
 #define SHOWN (GRIDS[g_grid].cols * GRIDS[g_grid].rows)
 
@@ -147,7 +149,9 @@ static void save_settings(void) {
     mkdir("sdmc:/config", 0777);
     mkdir("sdmc:/config/nxrec", 0777);
     FILE *f = fopen("sdmc:/config/nxrec/gallery.txt", "w");
-    if (f) { fprintf(f, "%d %d %d\n", g_grid, g_view, g_oldest); fclose(f); }
+    if (f) { fprintf(f, "%d %d %d %d %d\n", g_grid, g_view, g_oldest, g_theme, g_accent); fclose(f); }
+    f = fopen("sdmc:/config/nxrec/accent.txt", "w");          // the HUD uses the same color
+    if (f) { fprintf(f, "%d\n", g_accent); fclose(f); }
     f = fopen("sdmc:/config/nxrec/lang.txt", "w");
     if (f) { fprintf(f, "%d\n", g_lang); fclose(f); }
 }
@@ -160,12 +164,13 @@ static void load_settings(void) {
     }
     f = fopen("sdmc:/config/nxrec/gallery.txt", "r");
     if (f) {
-        int grid, view, oldest;
-        int n = fscanf(f, "%d %d %d", &grid, &view, &oldest);
+        int grid, view, oldest, theme, accent;
+        int n = fscanf(f, "%d %d %d %d %d", &grid, &view, &oldest, &theme, &accent);
         if (n >= 2 && grid >= 0 && grid < 3 && view >= 0 && view < VIEW_MODES) {
             g_grid = n == 2 ? 2 - grid : grid;      // v0.4.4 counted from large to small
             g_view = view;
-            g_oldest = n == 3 && oldest == 1;
+            g_oldest = n >= 3 && oldest == 1;
+            if (n == 5 && theme >= 0 && theme < 3 && accent >= 0 && accent < 3) { g_theme = theme; g_accent = accent; }
         }
         fclose(f);
     }
@@ -221,38 +226,155 @@ static int text_width(TTF_Font *f, const char *s) {
     return w;
 }
 
+// ---- look: themes, accent and rounded shapes ----
+typedef struct { SDL_Color bg, card, field, text, sub; } Theme;
+static const Theme THEMES[3] = {
+    { { 16, 16, 24, 255 },    { 32, 32, 46, 255 },    { 48, 48, 66, 255 },    { 255, 255, 255, 255 }, { 160, 160, 178, 255 } },
+    { { 240, 240, 245, 255 }, { 255, 255, 255, 255 }, { 226, 226, 234, 255 }, { 22, 22, 30, 255 },    { 100, 100, 116, 255 } },
+    { { 0, 0, 0, 255 },       { 18, 18, 22, 255 },    { 36, 36, 42, 255 },    { 255, 255, 255, 255 }, { 150, 150, 160, 255 } },
+};
+static const SDL_Color ACCENTS[3] = { { 232, 45, 80, 255 }, { 40, 112, 235, 255 }, { 24, 154, 94, 255 } };
+#define TH     THEMES[g_theme]
+#define ACCENT ACCENTS[g_accent]
+
+static void fill(int x, int y, int w, int h, SDL_Color c) { box(x, y, w, h, c.r, c.g, c.b, c.a); }
+
+// How far a rounded corner of radius rad is inset on its row number "row".
+static float inset(int rad, int row) {
+    float d = rad - row - 0.5f;
+    return rad - sqrtf(rad * rad - d * d);
+}
+
+static void rbox(int x, int y, int w, int h, int rad, SDL_Color c) {
+    for (int row = 0; row < rad; row++) {
+        float in = inset(rad, row);
+        int whole = (int)ceilf(in), a = (int)(c.a * (whole - in));
+        int ys[2] = { y + row, y + h - 1 - row };
+        for (int k = 0; k < 2; k++) {
+            box(x + whole, ys[k], w - 2 * whole, 1, c.r, c.g, c.b, c.a);
+            if (a && whole) {                                   // soft edge
+                box(x + whole - 1, ys[k], 1, 1, c.r, c.g, c.b, a);
+                box(x + w - whole, ys[k], 1, 1, c.r, c.g, c.b, a);
+            }
+        }
+    }
+    fill(x, y + rad, w, h - 2 * rad, c);
+}
+
+// Rounds a picture by painting the background color over its corners.
+static void round_corners(int x, int y, int w, int h, int rad, SDL_Color bg) {
+    for (int row = 0; row < rad; row++) {
+        float in = inset(rad, row);
+        int whole = (int)in, a = (int)(bg.a * (in - whole));
+        int ys[2] = { y + row, y + h - 1 - row };
+        for (int k = 0; k < 2; k++) {
+            box(x, ys[k], whole, 1, bg.r, bg.g, bg.b, bg.a);
+            box(x + w - whole, ys[k], whole, 1, bg.r, bg.g, bg.b, bg.a);
+            box(x + whole, ys[k], 1, 1, bg.r, bg.g, bg.b, a);
+            box(x + w - whole - 1, ys[k], 1, 1, bg.r, bg.g, bg.b, a);
+        }
+    }
+}
+
+static void center_text(TTF_Font *f, int cx, int y, SDL_Color c, const char *s) { text(f, cx - text_width(f, s) / 2, y, c, s); }
+
+// Cuts long names on whole UTF-8 characters.
+static void fit_text(char *out, size_t n, const char *s, TTF_Font *f, int max) {
+    char cut[96];
+    snprintf(cut, sizeof(cut), "%.95s", s);
+    snprintf(out, n, "%s", cut);
+    for (size_t len = strlen(cut); len > 1 && text_width(f, out) > max; ) {
+        do len--; while (len && ((unsigned char)cut[len] & 0xC0) == 0x80);
+        cut[len] = 0;
+        snprintf(out, n, "%s...", cut);
+    }
+}
+
+// ---- screens ----
 // Footer buttons, also touch targets.
 enum { BTN_PLAY, BTN_DELETE, BTN_SEND, BTN_SETTINGS, BTN_EXIT, BTNS };
 static const int BTN_X[BTNS + 1] = { 32, 224, 440, 760, 1070, 1280 };
-enum { SET_GRID, SET_VIEW, SET_SORT, SET_LANG, SET_ROWS };
-#define SET_Y 250
-#define SET_STEP 80
+enum { SET_THEME, SET_ACCENT, SET_GRID, SET_SORT, SET_LANG, SET_ROWS };
+#define PANEL_W 430
+#define SET_Y 96
+#define SET_STEP 100
+#define VIEW_X 996                 // the view button, top right
+#define VIEW_W 252
+#define VIEW_STEP 60
+static int g_menu_row = -1;        // open view menu
 
+static const char *view_name(int view) {
+    return view == VIEW_ALL ? TR("Semua", "All") : view == VIEW_GAME ? TR("Per game", "By game") : TR("Per bulan", "By month");
+}
+
+// Settings slide in from the right; the gallery stays visible beside them.
 static void draw_settings(int row) {
-    static const char *const grids_id[3] = { "Kecil (5 x 4)", "Sedang (4 x 3)", "Besar (3 x 2)" };
-    static const char *const grids_en[3] = { "Small (5 x 4)", "Medium (4 x 3)", "Large (3 x 2)" };
-    const char *name[SET_ROWS] = { TR("Ukuran grid", "Grid size"), TR("Tampilan", "View"), TR("Urutan", "Order"),
-                                   TR("Bahasa", "Language") };
-    const char *value[SET_ROWS] = { TR(grids_id[g_grid], grids_en[g_grid]),
-                                    g_view == VIEW_ALL ? TR("Semua", "All") :
-                                    g_view == VIEW_GAME ? TR("Per game", "By game") : TR("Per bulan", "By month"),
+    static float slide;
+    if (row < 0) { slide = 0; return; }
+    slide += (1.0f - slide) * 0.35f;
+    int x = 1280 - (int)(PANEL_W * slide + 0.5f);
+    static const char *const themes[2][3] = { { "Gelap", "Terang", "Hitam OLED" }, { "Dark", "Light", "OLED black" } };
+    static const char *const accents[2][3] = { { "Merah", "Biru", "Hijau" }, { "Red", "Blue", "Green" } };
+    static const char *const grids[2][3] = { { "Kecil (5 x 4)", "Sedang (4 x 3)", "Besar (3 x 2)" },
+                                             { "Small (5 x 4)", "Medium (4 x 3)", "Large (3 x 2)" } };
+    const char *name[SET_ROWS] = { TR("Tema", "Theme"), TR("Warna aksen", "Accent color"), TR("Ukuran grid", "Grid size"),
+                                   TR("Urutan", "Order"), TR("Bahasa", "Language") };
+    const char *value[SET_ROWS] = { themes[g_lang][g_theme], accents[g_lang][g_accent], grids[g_lang][g_grid],
                                     g_oldest ? TR("Terlama dulu", "Oldest first") : TR("Terbaru dulu", "Newest first"),
                                     TR("Indonesia", "English") };
-    box(0, 0, 1280, 720, 0, 0, 0, 170);
-    box(280, 150, 720, 490, 30, 30, 46, 255);
-    text(g_big, 320, 176, WHITE, TR("Pengaturan", "Settings"));
+    box(0, 0, x, 720, 0, 0, 0, 60);
+    fill(x, 0, PANEL_W, 720, TH.card);
+    fill(x, 0, 3, 720, ACCENT);
+    text(g_big, x + 30, 28, TH.text, TR("Pengaturan", "Settings"));
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
-        if (i == row) box(300, y, 680, SET_STEP - 8, 150, 32, 64, 255);
-        text(g_mid, 328, y + 18, WHITE, name[i]);
-        text(g_mid, 660, y + 18, WHITE, value[i]);
+        rbox(x + 18, y, PANEL_W - 36, SET_STEP - 10, 18, i == row ? ACCENT : TH.field);
+        text(g_small, x + 38, y + 10, i == row ? WHITE : TH.sub, name[i]);
+        text(g_mid, x + 38, y + 44, i == row ? WHITE : TH.text, "<");
+        center_text(g_mid, x + PANEL_W / 2, y + 44, i == row ? WHITE : TH.text, value[i]);
+        text(g_mid, x + PANEL_W - 56, y + 44, i == row ? WHITE : TH.text, ">");
     }
-    text(g_small, 320, 594, GREY, TR("A / Kiri / Kanan  Ganti        B  Tutup", "A / Left / Right  Change        B  Close"));
+    text(g_small, x + 30, 624, TH.sub, TR("Kiri/Kanan  Ganti     B  Tutup", "Left/Right  Change     B  Close"));
+    text(g_small, x + 30, 676, TH.sub, "NXRec Gallery v0.4.7  -  MZee");
+}
+
+static void draw_view_menu(void) {
+    if (g_menu_row < 0) return;
+    box(0, 0, 1280, 720, 0, 0, 0, 90);
+    rbox(VIEW_X, 64, VIEW_W, VIEW_MODES * VIEW_STEP + 12, 18, TH.card);
+    for (int i = 0; i < VIEW_MODES; i++) {
+        int y = 70 + i * VIEW_STEP;
+        if (i == g_menu_row) rbox(VIEW_X + 8, y, VIEW_W - 16, VIEW_STEP - 6, 14, ACCENT);
+        text(g_mid, VIEW_X + 28, y + 10, i == g_menu_row ? WHITE : TH.text, view_name(i));
+        if (i == g_view) rbox(VIEW_X + VIEW_W - 40, y + 21, 12, 12, 6, i == g_menu_row ? WHITE : ACCENT);
+    }
+}
+
+static void draw_header(const char *title, int count) {
+    char line[128], num[16];
+    fit_text(line, sizeof(line), title, g_big, 540);
+    text(g_big, 32, 12, TH.text, line);
+    snprintf(num, sizeof(num), "%d", count);
+    text(g_mid, 46 + text_width(g_big, line), 20, TH.sub, num);
+    rbox(VIEW_X, 12, VIEW_W, 46, 23, TH.card);
+    text(g_small, VIEW_X + 18, 20, TH.sub, "R3");
+    text(g_mid, VIEW_X + 62, 18, TH.text, view_name(g_view));
+    text(g_small, VIEW_X + VIEW_W - 34, 22, ACCENT, "\u25BC");
+}
+
+static void draw_footer(const char *message, const char *const *label) {
+    if (message) {
+        fill(0, FOOT_Y - 2, 1280, 48, ACCENT);
+        text(g_mid, 36, FOOT_Y + 4, WHITE, message);
+        return;
+    }
+    for (int i = 0; i < BTNS; i++)
+        if (label[i]) text(g_mid, BTN_X[i], FOOT_Y + 4, TH.sub, label[i]);
 }
 
 // "By game": a list of games first, then the recordings of the chosen one.
-#define PICK_Y 80
-#define PICK_STEP 72
+#define PICK_Y 76
+#define PICK_STEP 74
 #define PICK_ROWS 8
 static int g_picking, g_pick, g_pick_top;
 
@@ -281,44 +403,29 @@ static void open_game(void) {
 }
 
 static void draw_picker(const char *message, int settings_row) {
-    char line[160], name[96], when[64];
-    SDL_SetRenderDrawColor(g_ren, 16, 16, 24, 255);
-    SDL_RenderClear(g_ren);
-    snprintf(line, sizeof(line), "%s   (%d)", TR("Pilih game", "Choose a game"), g_group_count);
-    text(g_big, 36, 18, WHITE, line);
-    text(g_small, 1100, 28, GREY, "v0.4.6  MZee");
-    if (!g_group_count) text(g_big, 36, 120, GREY, TR("Belum ada rekaman di videos/NXRec", "No recordings in videos/NXRec"));
+    char line[160], when[64];
+    fill(0, 0, 1280, 720, TH.bg);
+    draw_header(TR("Pilih game", "Choose a game"), g_group_count);
+    if (!g_group_count) text(g_big, 36, 120, TH.sub, TR("Belum ada rekaman di videos/NXRec", "No recordings in videos/NXRec"));
     for (int i = 0; i < PICK_ROWS && g_pick_top + i < g_group_count; i++) {
         uint64_t key = g_groups[pick_group(g_pick_top + i)];
-        int y = PICK_Y + i * PICK_STEP, count = 0;
+        int y = PICK_Y + i * PICK_STEP, count = 0, on = g_pick_top + i == g_pick;
         when[0] = 0;
         for (int k = 0; k < g_total; k++) {
             if (game_of(g_all[k].name) != key) continue;
             if (!count++) nice_name(when, sizeof(when), base_name(g_all[k].name));    // the newest one
         }
-        box(32, y, 1216, PICK_STEP - 8, 36, 36, 50, 255);
-        if (g_pick_top + i == g_pick) box(32, y, 1216, PICK_STEP - 8, 180, 36, 70, 255);
-        snprintf(name, sizeof(name), "%s", key ? title_name(key) : TR("Game tidak diketahui", "Unknown game"));
-        snprintf(line, sizeof(line), "%s", name);
-        for (size_t len = strlen(name); len > 1 && text_width(g_mid, line) > 680; ) {
-            do len--; while (len && ((unsigned char)name[len] & 0xC0) == 0x80);
-            name[len] = 0;
-            snprintf(line, sizeof(line), "%s...", name);
-        }
-        text(g_mid, 56, y + 16, WHITE, line);
+        rbox(32, y, 1216, PICK_STEP - 8, 18, on ? ACCENT : TH.card);
+        fit_text(line, sizeof(line), key ? title_name(key) : TR("Game tidak diketahui", "Unknown game"), g_mid, 680);
+        text(g_mid, 56, y + 16, on ? WHITE : TH.text, line);
         snprintf(line, sizeof(line), "%d %s", count, TR("rekaman", count == 1 ? "video" : "videos"));
-        text(g_mid, 790, y + 16, WHITE, line);
-        text(g_small, 1000, y + 20, GREY, when);
+        text(g_mid, 790, y + 16, on ? WHITE : TH.text, line);
+        text(g_small, 1000, y + 20, on ? WHITE : TH.sub, when);
     }
-    if (message) {
-        box(0, FOOT_Y - 2, 1280, 48, 120, 40, 40, 255);
-        text(g_mid, 36, FOOT_Y + 4, WHITE, message);
-    } else {
-        text(g_mid, BTN_X[BTN_PLAY], FOOT_Y + 4, WHITE, TR("A  Buka", "A  Open"));
-        text(g_mid, BTN_X[BTN_SETTINGS], FOOT_Y + 4, WHITE, TR("-  Pengaturan", "-  Settings"));
-        text(g_mid, BTN_X[BTN_EXIT], FOOT_Y + 4, WHITE, TR("+  Keluar", "+  Exit"));
-    }
-    if (settings_row >= 0) draw_settings(settings_row);
+    const char *label[BTNS] = { TR("A  Buka", "A  Open"), NULL, NULL, TR("-  Pengaturan", "-  Settings"), TR("+  Keluar", "+  Exit") };
+    draw_footer(message, label);
+    draw_view_menu();
+    draw_settings(settings_row);
     SDL_RenderPresent(g_ren);
 }
 
@@ -326,116 +433,127 @@ static void draw_grid(bool confirm, const char *message, int settings_row) {
     char line[128], name[64], month[96];
     const Grid *gr = &GRIDS[g_grid];
     if (g_picking) { draw_picker(message, settings_row); return; }
-    SDL_SetRenderDrawColor(g_ren, 16, 16, 24, 255);
-    SDL_RenderClear(g_ren);
+    fill(0, 0, 1280, 720, TH.bg);
     group_title(month, sizeof(month));
-    snprintf(line, sizeof(line), "%s   (%d)", month, g_count);
-    // long game names must not run into the ZL/ZR hint; cut on whole UTF-8 characters
-    for (size_t len = strlen(month); len > 1 && text_width(g_big, line) > 560; ) {
-        do len--; while (len && ((unsigned char)month[len] & 0xC0) == 0x80);
-        month[len] = 0;
-        snprintf(line, sizeof(line), "%s...   (%d)", month, g_count);
+    draw_header(month, g_count);
+    if (g_view == VIEW_GAME) {
+        rbox(690, 12, 250, 46, 23, TH.card);
+        center_text(g_mid, 815, 18, TH.text, TR("B  Daftar game", "B  Game list"));
+    } else if (g_view == VIEW_MONTH && g_group_count > 1) {
+        rbox(690, 12, 96, 46, 23, TH.card);
+        rbox(798, 12, 96, 46, 23, TH.card);
+        center_text(g_mid, 738, 18, TH.text, "< ZL");
+        center_text(g_mid, 846, 18, TH.text, "ZR >");
     }
-    text(g_big, 36, 18, WHITE, line);
-    if (g_view == VIEW_GAME)    text(g_mid, 620, 24, WHITE, TR("B  Daftar game", "B  Game list"));
-    else if (g_group_count > 1) text(g_mid, 620, 24, WHITE, TR("ZL  Bulan  ZR", "ZL  Month  ZR"));
-    text(g_small, 1100, 28, GREY, "v0.4.6  MZee");
-    if (!g_count) text(g_big, 36, 120, GREY, TR("Belum ada rekaman di videos/NXRec", "No recordings in videos/NXRec"));
+    if (!g_count) text(g_big, 36, 120, TH.sub, TR("Belum ada rekaman di videos/NXRec", "No recordings in videos/NXRec"));
     for (int i = 0; i < SHOWN && g_top + i < g_count; i++) {
         const Item *it = &g_items[g_top + i];
         int x = GRID_X + i % COLS * gr->cell_w, y = GRID_Y + i / COLS * gr->cell_h;
-        int px = x + (gr->cell_w - gr->pic_w) / 2, py = y + 6;
-        if (g_top + i == g_sel) box(px - 8, y, gr->pic_w + 16, gr->cell_h - 4, 180, 36, 70, 255);
-        box(px, py, gr->pic_w, gr->pic_h, 36, 36, 50, 255);
+        int px = x + (gr->cell_w - gr->pic_w) / 2, py = y + 6, on = g_top + i == g_sel;
+        if (on) rbox(px - 5, py - 5, gr->pic_w + 10, gr->pic_h + 10, 19, ACCENT);
+        fill(px, py, gr->pic_w, gr->pic_h, TH.field);
         const Thumb *t = find_thumb(it->name);
         if (t && t->tex) {
             SDL_Rect dst = { px, py, gr->pic_w, gr->pic_h };
             SDL_RenderCopy(g_ren, t->tex, NULL, &dst);
         }
+        round_corners(px, py, gr->pic_w, gr->pic_h, 14, on ? ACCENT : TH.bg);
+        const SDL_Color shade = { 0, 0, 0, 190 };
         if (is_recording(it)) {
-            text(g_small, px + 12, py + gr->pic_h / 2 - 14, WHITE, TR("sedang direkam", "recording now"));
+            center_text(g_small, px + gr->pic_w / 2, py + gr->pic_h / 2 - 14, TH.text, TR("sedang direkam", "recording now"));
         } else {
             char len[16] = "--:--";
             if (it->seconds) clock_text(len, sizeof(len), it->seconds);
             int w = text_width(g_small, len);
-            box(px + gr->pic_w - w - 16, py + gr->pic_h - 34, w + 12, 30, 0, 0, 0, 190);
-            text(g_small, px + gr->pic_w - w - 10, py + gr->pic_h - 33, WHITE, len);
+            rbox(px + gr->pic_w - w - 24, py + gr->pic_h - 36, w + 16, 30, 15, shade);
+            text(g_small, px + gr->pic_w - w - 16, py + gr->pic_h - 35, WHITE, len);
             snprintf(line, sizeof(line), "%.0f MB", it->size / 1048576.0);
             w = text_width(g_small, line);
-            box(px + 4, py + gr->pic_h - 34, w + 12, 30, 0, 0, 0, 190);
-            text(g_small, px + 10, py + gr->pic_h - 33, WHITE, line);
+            rbox(px + 8, py + gr->pic_h - 36, w + 16, 30, 15, shade);
+            text(g_small, px + 16, py + gr->pic_h - 35, WHITE, line);
         }
         nice_name(name, sizeof(name), base_name(it->name));
-        text(g_small, px, py + gr->pic_h + 2, WHITE, name);
+        text(g_small, px + 2, py + gr->pic_h + 5, on ? TH.text : TH.sub, name);
     }
-    if (message) {
-        box(0, FOOT_Y - 2, 1280, 48, 120, 40, 40, 255);
-        text(g_mid, 36, FOOT_Y + 4, WHITE, message);
-    } else {
-        const char *label[BTNS] = { TR("A  Putar", "A  Play"), TR("X  Hapus", "X  Delete"),
-                                    TR("Y  Kirim ke HP", "Y  Send to phone"), TR("-  Pengaturan", "-  Settings"),
-                                    TR("+  Keluar", "+  Exit") };
-        for (int i = 0; i < BTNS; i++) text(g_mid, BTN_X[i], FOOT_Y + 4, WHITE, label[i]);
-    }
+    const char *label[BTNS] = { TR("A  Putar", "A  Play"), TR("X  Hapus", "X  Delete"), TR("Y  Kirim ke HP", "Y  Send to phone"),
+                                TR("-  Pengaturan", "-  Settings"), TR("+  Keluar", "+  Exit") };
+    draw_footer(message, label);
     if (confirm) {
-        box(330, 240, 620, 240, 40, 40, 60, 255);
-        text(g_big, 370, 270, WHITE, TR("Hapus rekaman ini?", "Delete this video?"));
+        box(0, 0, 1280, 720, 0, 0, 0, 130);
+        rbox(330, 230, 620, 252, 28, TH.card);
+        text(g_big, 370, 262, TH.text, TR("Hapus rekaman ini?", "Delete this video?"));
         nice_name(name, sizeof(name), base_name(g_items[g_sel].name));
-        text(g_mid, 370, 326, GREY, name);
-        box(370, 390, 250, 62, 150, 35, 60, 255);
-        text(g_mid, 420, 404, WHITE, TR("A  Hapus", "A  Delete"));
-        box(660, 390, 250, 62, 70, 70, 90, 255);
-        text(g_mid, 710, 404, WHITE, TR("B  Batal", "B  Cancel"));
+        text(g_mid, 370, 322, TH.sub, name);
+        rbox(370, 390, 250, 62, 31, ACCENT);
+        center_text(g_mid, 495, 404, WHITE, TR("A  Hapus", "A  Delete"));
+        rbox(660, 390, 250, 62, 31, TH.field);
+        center_text(g_mid, 785, 404, TH.text, TR("B  Batal", "B  Cancel"));
     }
-    if (settings_row >= 0) draw_settings(settings_row);
+    draw_view_menu();
+    draw_settings(settings_row);
     SDL_RenderPresent(g_ren);
 }
 
 static void draw_share(const uint8_t *qr, const char *url, const char *title) {
-    SDL_SetRenderDrawColor(g_ren, 16, 16, 24, 255);
-    SDL_RenderClear(g_ren);
-    text(g_big, 60, 40, WHITE, TR("Kirim ke HP", "Send to phone"));
-    text(g_mid, 60, 100, GREY, title);
+    fill(0, 0, 1280, 720, TH.bg);
+    text(g_big, 60, 40, TH.text, TR("Kirim ke HP", "Send to phone"));
+    text(g_mid, 60, 100, TH.sub, title);
     int size = qrcodegen_getSize(qr), dot = 420 / (size + 8), side = dot * (size + 8);
     int left = 60, top = 170;
     box(left, top, side, side, 255, 255, 255, 255);           // white border is part of the code
     for (int y = 0; y < size; y++)
         for (int x = 0; x < size; x++)
             if (qrcodegen_getModule(qr, x, y)) box(left + (x + 4) * dot, top + (y + 4) * dot, dot, dot, 0, 0, 0, 255);
-    text(g_mid, 560, 190, WHITE, TR("1. HP dan Switch di Wi-Fi yang sama", "1. Phone and Switch on the same Wi-Fi"));
-    text(g_mid, 560, 240, WHITE, TR("2. Scan QR ini dengan kamera HP", "2. Scan this QR with the phone camera"));
-    text(g_mid, 560, 290, WHITE, TR("3. Tekan Unduh di browser", "3. Tap Download in the browser"));
-    text(g_small, 560, 360, GREY, TR("Atau ketik alamat ini:", "Or type this address:"));
-    text(g_mid, 560, 396, WHITE, url);
+    rbox(530, 170, 710, 420, 24, TH.card);
+    text(g_mid, 560, 190, TH.text, TR("1. HP dan Switch di Wi-Fi yang sama", "1. Phone and Switch on the same Wi-Fi"));
+    text(g_mid, 560, 240, TH.text, TR("2. Scan QR ini dengan kamera HP", "2. Scan this QR with the phone camera"));
+    text(g_mid, 560, 290, TH.text, TR("3. Tekan Unduh di browser", "3. Tap Download in the browser"));
+    text(g_small, 560, 360, TH.sub, TR("Atau ketik alamat ini:", "Or type this address:"));
+    text(g_mid, 560, 396, TH.text, url);
     char line[96];
     snprintf(line, sizeof(line), "%s: %.1f MB", TR("Terkirim", "Sent"), SDL_AtomicGet(&g_share.sent_kb) / 1024.0);
-    text(g_mid, 560, 470, WHITE, line);
-    text(g_small, 560, 530, GREY, TR("Tetap di layar ini sampai unduhan selesai.", "Stay on this screen until the download ends."));
-    text(g_mid, 60, FOOT_Y, WHITE, TR("B  Selesai", "B  Done"));
+    text(g_mid, 560, 470, ACCENT, line);
+    text(g_small, 560, 530, TH.sub, TR("Tetap di layar ini sampai unduhan selesai.", "Stay on this screen until the download ends."));
+    text(g_mid, 60, FOOT_Y, TH.text, TR("B  Selesai", "B  Done"));
     SDL_RenderPresent(g_ren);
 }
 
+// Player controls, always dark over the picture.
 static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bool osd) {
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
     SDL_RenderClear(g_ren);
     if (tex) SDL_RenderCopy(g_ren, tex, NULL, NULL);
     if (osd) {
-        char now[16], end[16], line[48];
+        const SDL_Color shade = { 0, 0, 0, 150 }, track = { 255, 255, 255, 80 };
+        char now[16], end[16];
         int64_t pos = p->pos_ms < 0 ? p->skip_ms : p->pos_ms;
-        box(0, 0, 1280, 70, 0, 0, 0, 160);
-        text(g_mid, 30, 18, WHITE, TR("B  Kembali", "B  Back"));
-        text(g_mid, 250, 18, GREY, title);
-        box(0, 610, 1280, 110, 0, 0, 0, 160);
-        box(100, 640, 1080, 8, 90, 90, 100, 255);
-        int w = p->dur_ms ? (int)(1080 * pos / p->dur_ms) : 0;
-        box(100, 640, w, 8, 235, 50, 75, 255);
-        box(100 + w - 7, 634, 14, 20, 255, 255, 255, 255);
+        rbox(24, 22, 60, 60, 30, shade);
+        center_text(g_big, 54, 28, WHITE, "<");
+        rbox(100, 28, text_width(g_mid, title) + 40, 48, 24, shade);
+        text(g_mid, 120, 35, WHITE, title);
+        rbox(584, 304, 112, 112, 56, shade);
+        if (p->paused) {                                              // play triangle
+            for (int i = 0; i < 44; i++) box(624 + i, 334 + (i * 26) / 44, 1, 52 - (i * 52) / 44, 255, 255, 255, 255);
+        } else {
+            rbox(616, 334, 16, 52, 6, WHITE);
+            rbox(648, 334, 16, 52, 6, WHITE);
+        }
+        rbox(400, 320, 80, 80, 40, shade);
+        rbox(800, 320, 80, 80, 40, shade);
+        center_text(g_mid, 440, 342, WHITE, "-10");
+        center_text(g_mid, 840, 342, WHITE, "+10");
+        text(g_small, 64, 586, WHITE, TR("A  Bersihkan    X  Jeda    Kiri/Kanan  10 dtk    L/R  1 mnt",
+                                        "A  Clear    X  Pause    Left/Right  10 s    L/R  1 min"));
+        rbox(40, 622, 1200, 68, 34, shade);
         clock_text(now, sizeof(now), (int)(pos / 1000));
         clock_text(end, sizeof(end), (int)(p->dur_ms / 1000));
-        snprintf(line, sizeof(line), "%s / %s", now, end);
-        text(g_mid, 100, 666, WHITE, line);
-        text(g_mid, 460, 666, GREY, p->paused ? TR("A  Putar", "A  Play") : "A  Pause");
-        text(g_mid, 660, 666, GREY, TR("Kiri/Kanan 10 dtk    L/R 1 mnt", "Left/Right 10 s    L/R 1 min"));
+        center_text(g_mid, 114, 638, WHITE, now);
+        center_text(g_mid, 1164, 638, WHITE, end);
+        int w = p->dur_ms ? (int)(900 * pos / p->dur_ms) : 0;
+        if (w > 900) w = 900;
+        rbox(190, 653, 900, 6, 3, track);
+        if (w > 6) rbox(190, 653, w, 6, 3, ACCENT);
+        rbox(190 + w - 11, 645, 22, 22, 11, WHITE);
     }
     SDL_RenderPresent(g_ren);
 }
@@ -506,8 +624,7 @@ int main(void) {
         bool tap = touch.up && !touch.moved;
 
         if (playing) {
-            if (down || touch.down) osd = 240;
-            bool back = (down & HidNpadButton_B) || (tap && touch.y < 70 && touch.x < 200);
+            bool back = (down & HidNpadButton_B) || (osd && tap && touch.x < 120 && touch.y < 110);
             if (back || (down & HidNpadButton_Plus)) {
                 player_close(&player);
                 if (tex) SDL_DestroyTexture(tex);
@@ -518,18 +635,39 @@ int main(void) {
                 if (down & HidNpadButton_Plus) break;
                 continue;
             }
-            bool toggle = (down & HidNpadButton_A) || (tap && touch.y >= 70 && touch.y < 600);
-            if (toggle) {
+            bool pause = down & HidNpadButton_X;
+            int64_t pos = player.pos_ms < 0 ? player.skip_ms : player.pos_ms;
+            int jump = 0;
+            if (down & HidNpadButton_AnyLeft)  jump = -10000;
+            if (down & HidNpadButton_AnyRight) jump = 10000;
+            if (down & HidNpadButton_L)        jump = -60000;
+            if (down & HidNpadButton_R)        jump = 60000;
+            // one press shows the controls, the next clears the screen again
+            if (down & HidNpadButton_A) {
+                if (player.ended) pause = true;
+                else              osd = osd ? 0 : 240;
+            }
+            if (tap) {
+                int dy = touch.y - 360;
+                bool middle = dy > -70 && dy < 70;
+                if (player.ended) pause = true;
+                else if (!osd) osd = 240;
+                else if (middle && touch.x >= 570 && touch.x < 710) pause = true;
+                else if (middle && touch.x >= 390 && touch.x < 490) jump = -10000;
+                else if (middle && touch.x >= 790 && touch.x < 890) jump = 10000;
+                else if (touch.y < 610) osd = 0;
+            }
+            if (touch.up && touch.start_y >= 610 && osd && player.dur_ms) {      // tap or drag on the bar
+                int64_t to = player.dur_ms * (touch.x - 190) / 900;
+                player_seek(&player, to < 0 ? 0 : to);
+                osd = 240;
+            }
+            if (jump) { player_seek(&player, pos + jump); osd = 240; }
+            if (pause) {
                 if (player.ended) player_seek(&player, 0);
                 else              player_pause(&player, !player.paused);
+                osd = 240;
             }
-            int64_t pos = player.pos_ms < 0 ? player.skip_ms : player.pos_ms;
-            if (down & HidNpadButton_AnyLeft)  player_seek(&player, pos - 10000);
-            if (down & HidNpadButton_AnyRight) player_seek(&player, pos + 10000);
-            if (down & HidNpadButton_L)        player_seek(&player, pos - 60000);
-            if (down & HidNpadButton_R)        player_seek(&player, pos + 60000);
-            if (touch.up && touch.start_y >= 610 && player.dur_ms)      // tap or drag on the bar
-                player_seek(&player, player.dur_ms * (touch.x - 100) / 1080);
 
             if (player_update(&player)) {
                 const AVFrame *f = player.frame;
@@ -541,7 +679,7 @@ int main(void) {
                 }
             }
             if (osd > 0 && !player.paused) osd--;
-            draw_player(&player, tex, title, osd > 0 || player.paused);
+            draw_player(&player, tex, title, osd > 0);
             continue;
         }
 
@@ -565,30 +703,58 @@ int main(void) {
             else if (down & (HidNpadButton_A | HidNpadButton_AnyRight)) change = 1;
             else if (down & HidNpadButton_AnyLeft) change = -1;
             else if (tap) {
-                if (touch.x < 280 || touch.x >= 1000 || touch.y < 150 || touch.y >= 640) settings_row = -1;
+                int left = 1280 - PANEL_W;
+                if (touch.x < left) settings_row = -1;
                 else if (touch.y >= SET_Y && (touch.y - SET_Y) / SET_STEP < SET_ROWS) {
                     settings_row = (touch.y - SET_Y) / SET_STEP;
-                    change = 1;
+                    change = touch.x < left + PANEL_W / 3 ? -1 : 1;
                 }
             }
             if (change) {
-                if (settings_row == SET_GRID)      g_grid = (g_grid + change + 3) % 3;
-                else if (settings_row == SET_VIEW) {
-                    g_view = (g_view + change + VIEW_MODES) % VIEW_MODES;
-                    g_group_count = g_group = 0;    // months and games do not share positions
-                }
-                else if (settings_row == SET_SORT) g_oldest = !g_oldest;
-                else                               g_lang = !g_lang;
+                if (settings_row == SET_THEME)       g_theme = (g_theme + change + 3) % 3;
+                else if (settings_row == SET_ACCENT) g_accent = (g_accent + change + 3) % 3;
+                else if (settings_row == SET_GRID) {
+                    g_grid = (g_grid + change + 3) % 3;
+                    g_sel = g_top = 0;
+                } else if (settings_row == SET_SORT) {
+                    g_oldest = !g_oldest;
+                    g_sel = g_top = 0;
+                    show_view();
+                } else g_lang = !g_lang;
                 save_settings();
-                g_sel = g_top = 0;
-                show_view();
-                if (settings_row == SET_VIEW) {
-                    g_picking = 0;
-                    if (g_view == VIEW_GAME) open_picker();
-                }
             }
             draw_grid(false, NULL, settings_row);
             load_one_thumb();
+            continue;
+        }
+
+        if (g_menu_row >= 0) {
+            int pick = -1;
+            if (down & (HidNpadButton_B | HidNpadButton_StickR | HidNpadButton_Plus)) g_menu_row = -1;
+            else if (down & HidNpadButton_AnyUp)   g_menu_row = (g_menu_row + VIEW_MODES - 1) % VIEW_MODES;
+            else if (down & HidNpadButton_AnyDown) g_menu_row = (g_menu_row + 1) % VIEW_MODES;
+            else if (down & HidNpadButton_A)       pick = g_menu_row;
+            else if (tap) {
+                if (touch.x >= VIEW_X && touch.y >= 70 && (touch.y - 70) / VIEW_STEP < VIEW_MODES) pick = (touch.y - 70) / VIEW_STEP;
+                else g_menu_row = -1;
+            }
+            if (pick >= 0) {
+                g_view = pick;
+                g_menu_row = -1;
+                g_group_count = g_group = 0;    // months and games do not share positions
+                g_sel = g_top = 0;
+                g_picking = 0;
+                save_settings();
+                show_view();
+                if (g_view == VIEW_GAME) open_picker();
+            }
+            draw_grid(false, NULL, -1);
+            load_one_thumb();
+            continue;
+        }
+        if (!confirm && ((down & HidNpadButton_StickR) || (tap && touch.y < 64 && touch.x >= VIEW_X))) {
+            g_menu_row = g_view;
+            message = NULL;
             continue;
         }
 
@@ -666,9 +832,9 @@ int main(void) {
                 else if (touch.x < BTN_X[BTN_SETTINGS]) send = true;
                 else if (touch.x < BTN_X[BTN_EXIT])     settings = true;
                 else break;
-            } else if (tap && touch.y < GRID_Y && touch.x >= 600 && touch.x < 820) {
+            } else if (tap && touch.y < GRID_Y && touch.x >= 690 && touch.x < 940) {
                 if (g_view == VIEW_GAME) { open_picker(); continue; }
-                change_group(touch.x < 710 ? 1 : -1);
+                if (touch.x < 894) change_group(touch.x < 792 ? 1 : -1);
             } else if (tap && touch.x >= GRID_X && touch.y >= GRID_Y && (touch.x - GRID_X) / gr->cell_w < COLS) {
                 int i = g_top + (touch.y - GRID_Y) / gr->cell_h * COLS + (touch.x - GRID_X) / gr->cell_w;
                 if (i < g_count && i < g_top + SHOWN) { g_sel = i; play = true; }

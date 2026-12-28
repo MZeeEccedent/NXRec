@@ -1,4 +1,4 @@
-// NXRec HUD v0.4.6 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.4.7 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -14,7 +14,7 @@
 namespace {
 constexpr s32 FB_W = 448, FB_H = 720;               // same size as other Tesla panels
 constexpr s32 CAP_H = 72;                           // capsule; its width follows the text
-constexpr s32 ROW_Y = 104, ROW_STEP = 72, ROW_H = 72;
+constexpr s32 CARD_X = 16, CARD_W = 416;             // the menu is made of cards
 constexpr s32 FOOTER_Y = 647;
 constexpr s32 LIST_Y = 104, LIST_STEP = 66, LIST_H = 66, LIST_SHOWN = 8, LIST_MAX = 120;
 #define VIDEO_DIR "sdmc:/videos/NXRec"
@@ -32,8 +32,10 @@ const char *VIS_NAMES[2][3] = { { "Tidak ada", "Kapsul saja", "Semua" }, { "None
 const char *POS_NAMES[2][5] = { { "Atas", "Bawah", "Kiri", "Kanan", "Geser" }, { "Top", "Bottom", "Left", "Right", "Custom" } };
 const float SCALES[] = { 0.7f, 0.85f, 1.0f };
 const char *SIZE_NAMES[2][3] = { { "Kecil", "Sedang", "Besar" }, { "Small", "Medium", "Large" } };
-enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_SETTINGS, ROW_QUIT, MAIN_ROWS };
-enum { SET_LIMIT, SET_SPLIT, SET_POS, SET_SIZE, SET_KEYS, SET_VIS, SET_LANG, SET_ROWS };
+enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_LIMIT, ROW_SPLIT, ROW_KEYS, ROW_MORE, ROW_QUIT, MAIN_ROWS };
+enum { SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_LANG, SET_ROWS };
+const char *ALPHA_NAMES[2][3] = { { "Pekat", "Sedang", "Tipis" }, { "Solid", "Medium", "Thin" } };
+const u8 MENU_ALPHA[] = { 15, 12, 9 }, CAP_ALPHA[] = { 14, 11, 7 };   // background only, out of 15
 struct Item { char name[64]; u64 size; u32 seconds; };
 Item g_items[LIST_MAX];
 int  g_count = 0, g_sel = 0, g_top = 0;
@@ -48,6 +50,7 @@ s64  g_freeBytes = -1;
 int  g_limit = 7, g_split = 0, g_pos = 0, g_size = 1, g_row = ROW_RECORD,
      g_pair = 0, g_vis = 0;              // g_vis: NXRec in the recording: none, capsule, all
 bool g_inRec = false;
+int  g_malpha = 1, g_calpha = 1, g_accent = 0;    // transparency; accent is set in the gallery
 int  g_starting = 0;                   // frames left to show 00:00 while the recorder starts
 s32  g_x = 0, g_y = 0;                               // capsule position, 1280x720 screen
 s32  g_offX = 0, g_offY = 0;                         // capsule position inside the framebuffer
@@ -253,6 +256,15 @@ void loadSettings() {
             if (fscanf(f, "%u", &v) == 1 && v < 3) g_vis = v;
             fclose(f);
         }
+        unsigned m, c;
+        if (FILE *f = fopen("sdmc:/config/nxrec/alpha.txt", "r")) {
+            if (fscanf(f, "%u %u", &m, &c) == 2 && m < 3 && c < 3) { g_malpha = m; g_calpha = c; }
+            fclose(f);
+        }
+        if (FILE *f = fopen("sdmc:/config/nxrec/accent.txt", "r")) {
+            if (fscanf(f, "%u", &v) == 1 && v < 3) g_accent = v;
+            fclose(f);
+        }
         if (FILE *f = fopen("sdmc:/config/nxrec/split.txt", "r")) {
             if (fscanf(f, "%u", &v) == 1)
                 for (int i = 0; i < SPLIT_COUNT; i++) if (SPLITS[i] == v) g_split = i;
@@ -327,8 +339,55 @@ void roundRect(tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32 h, s32 rad, tsl::
 }
 
 const tsl::Color WHITE{ 0xF, 0xF, 0xF, 0xF }, GREY{ 0x9, 0x9, 0xA, 0xF }, RED{ 0xF, 0x2, 0x3, 0xF },
-                 WARN{ 0xF, 0xC, 0x0, 0xF }, ROW_BG{ 0x3, 0x3, 0x4, 0xC }, ROW_SEL{ 0x8, 0x1, 0x3, 0xF },
-                 PANEL{ 0x0, 0x0, 0x0, 0xD }, LINE{ 0x4, 0x4, 0x4, 0xF }, VALUE{ 0x5, 0xF, 0xD, 0xF };
+                 WARN{ 0xF, 0xC, 0x0, 0xF }, LINE{ 0x5, 0x5, 0x6, 0xF }, VALUE{ 0xB, 0xB, 0xC, 0xF };
+const tsl::Color ACCENTS[] = { { 0xE, 0x2, 0x4, 0xF }, { 0x2, 0x6, 0xE, 0xF }, { 0x1, 0x9, 0x5, 0xF } };
+
+tsl::Color panelColor() { return { 0x1, 0x1, 0x1, MENU_ALPHA[g_malpha] }; }
+tsl::Color cardColor()  { return { 0x3, 0x3, 0x4, (u8)std::min(15, MENU_ALPHA[g_malpha] + 1) }; }
+
+// How much of the pixel (col,row) of a rounded corner is inside, 0..1.
+float corner(s32 col, s32 row, s32 rad) {
+    float dx = rad - col - 0.5f, dy = rad - row - 0.5f;
+    return std::max(0.0f, std::min(1.0f, rad + 0.5f - std::sqrt(dx * dx + dy * dy)));
+}
+
+// Rounded card written straight over the panel, so its transparency stays as chosen
+// (blending a card on top of the panel would add up to solid).
+void card(tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32 h, s32 rad, tsl::Color c, tsl::Color under) {
+    auto mix = [](u8 a, u8 b, float t) { return (u8)(a + (b - a) * t + 0.5f); };
+    for (s32 j = 0; j < h; j++) {
+        s32 row = std::min(j, h - 1 - j);
+        for (s32 i = 0; i < w; i++) {
+            s32 col = std::min(i, w - 1 - i);
+            float t = col < rad && row < rad ? corner(col, row, rad) : 1.0f;
+            if (t <= 0) continue;
+            tsl::Color p = c;
+            if (t < 1) { p.r = mix(under.r, c.r, t); p.g = mix(under.g, c.g, t);
+                         p.b = mix(under.b, c.b, t); p.a = mix(under.a, c.a, t); }
+            r->setPixel(x + i, y + j, p);
+        }
+    }
+}
+
+// Glowing frame around the selected item, as in the other overlays.
+void ring(tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32 h, s32 rad, tsl::Color c) {
+    constexpr s32 T = 3;
+    for (s32 j = 0; j < h; j++) {
+        s32 row = std::min(j, h - 1 - j);
+        for (s32 i = 0; i < w; i++) {
+            s32 col = std::min(i, w - 1 - i);
+            float outer = col < rad && row < rad ? corner(col, row, rad) : 1.0f, inner = 0;
+            if (col >= T && row >= T)
+                inner = col - T < rad - T && row - T < rad - T ? corner(col - T, row - T, rad - T) : 1.0f;
+            float t = outer - inner;
+            if (t <= 0) continue;
+            tsl::Color p = c;
+            p.a = (u8)(c.a * t + 0.5f);
+            r->drawRect(x + i, y + j, 1, 1, p);
+        }
+    }
+}
+
 u32 g_tick = 0;                                      // for the pulsing cursor
 u32 g_blink = 0;
 
@@ -337,16 +396,16 @@ void header(tsl::gfx::Renderer *r, const char *title, const char *sub) {
     r->drawString(sub, false, 20, 84, 19, GREY);
 }
 
-// Separator lines between rows; the selected row gets the glowing frame.
-void rowFrame(tsl::gfx::Renderer *r, s32 y, s32 h, bool selected) {
-    if (!selected) {
-        r->drawRect(20, y + h - 1, FB_W - 40, 1, LINE);
-        return;
-    }
+tsl::Color glow() {
     int phase = g_tick / 6 % 16;
     u8 t = phase < 8 ? phase : 15 - phase;           // blue <-> purple
-    roundRect(r, 12, y, FB_W - 24, h, 10, { (u8)(0x3 + t), (u8)(0x9 - t / 2), 0xF, 0xF });
-    roundRect(r, 15, y + 3, FB_W - 30, h - 6, 8, { 0x1, 0x1, 0x2, 0xF });
+    return { (u8)(0x3 + t), (u8)(0x9 - t / 2), 0xF, 0xF };
+}
+
+// Recording list rows: separator lines, the selected one gets the glowing frame.
+void rowFrame(tsl::gfx::Renderer *r, s32 y, s32 h, bool selected) {
+    if (!selected) r->drawRect(20, y + h - 1, FB_W - 40, 1, LINE);
+    else           ring(r, 12, y, FB_W - 24, h, 12, glow());
 }
 
 void textRight(tsl::gfx::Renderer *r, const char *text, s32 right, s32 y, float size, tsl::Color c) {
@@ -362,28 +421,86 @@ void footer(tsl::gfx::Renderer *r, const char *left, const char *right) {
 
 int rowCount() { return g_settings ? (int)SET_ROWS : (int)MAIN_ROWS; }
 
+struct Rect { s32 x, y, w, h; };
+
+// Where each item of the two menu pages is, for drawing and touch.
+Rect rowRect(int i) {
+    if (g_settings) return { CARD_X, 104 + i * 72, CARD_W, 72 };
+    if (i == ROW_RECORD) return { CARD_X, 100, CARD_W, 84 };
+    if (i <= ROW_CAPSULE) return { CARD_X + (i - ROW_PAUSE) * 142, 196, 132, 64 };
+    if (i <= ROW_MORE) return { CARD_X, 272 + (i - ROW_LIMIT) * 64, CARD_W, 64 };
+    return { CARD_X, 540, CARD_W, 64 };
+}
+
 const char *rowName(int i, const char **value) {
     *value = nullptr;
     if (g_settings) {
         switch (i) {
-            case SET_LIMIT:    *value = LIMIT_NAMES[g_lang][g_limit]; return "Timer";
-            case SET_SPLIT:    *value = SPLIT_NAMES[g_lang][g_split]; return TR("Pecah file", "Split file");
-            case SET_POS:      *value = POS_NAMES[g_lang][g_pos];     return TR("Posisi", "Position");
-            case SET_SIZE:     *value = SIZE_NAMES[g_lang][g_size];   return TR("Ukuran kapsul", "Capsule size");
-            case SET_KEYS:     *value = TR(NX_PAIRS[g_pair].id, NX_PAIRS[g_pair].en);
-                               return TR("Rekam / jeda", "Rec / pause");
-            case SET_VIS:      *value = VIS_NAMES[g_lang][g_vis];     return TR("Di rekaman", "In video");
-            default:           *value = TR("Indonesia", "English");   return TR("Bahasa", "Language");
+            case SET_POS:      *value = POS_NAMES[g_lang][g_pos];       return TR("Posisi kapsul", "Capsule position");
+            case SET_SIZE:     *value = SIZE_NAMES[g_lang][g_size];     return TR("Ukuran kapsul", "Capsule size");
+            case SET_MALPHA:   *value = ALPHA_NAMES[g_lang][g_malpha];  return TR("Transparansi menu", "Menu opacity");
+            case SET_CALPHA:   *value = ALPHA_NAMES[g_lang][g_calpha];  return TR("Transparansi kapsul", "Capsule opacity");
+            case SET_VIS:      *value = VIS_NAMES[g_lang][g_vis];       return TR("Di rekaman", "In video");
+            default:           *value = TR("Indonesia", "English");     return TR("Bahasa", "Language");
         }
     }
     switch (i) {
         case ROW_RECORD:   return g_recording ? TR("Stop rekam", "Stop recording") : TR("Mulai rekam", "Start recording");
-        case ROW_PAUSE:    return g_paused ? TR("Lanjutkan", "Resume") : "Pause";
-        case ROW_FILES:    *value = ">"; return TR("Daftar rekaman", "Recordings");
-        case ROW_CAPSULE:  return TR("Tampilkan kapsul", "Show capsule");
-        case ROW_SETTINGS: *value = ">"; return TR("Pengaturan", "Settings");
+        case ROW_PAUSE:    return g_paused ? TR("Lanjut", "Resume") : "Pause";
+        case ROW_FILES:    return TR("Rekaman", "Videos");
+        case ROW_CAPSULE:  return TR("Kapsul", "Capsule");
+        case ROW_LIMIT:    *value = LIMIT_NAMES[g_lang][g_limit]; return "Timer";
+        case ROW_SPLIT:    *value = SPLIT_NAMES[g_lang][g_split]; return TR("Pecah file", "Split file");
+        case ROW_KEYS:     *value = TR(NX_PAIRS[g_pair].id, NX_PAIRS[g_pair].en); return TR("Tombol", "Keys");
+        case ROW_MORE:     *value = ">"; return TR("Lainnya", "More");
         default:           return TR("Keluar NXRec", "Exit NXRec");
     }
+}
+
+void centerText(tsl::gfx::Renderer *r, const char *text, s32 center, s32 y, float size, tsl::Color c) {
+    s32 width = r->drawString(text, false, 0, 0, size, { 0x0, 0x0, 0x0, 0x0 }).first;
+    r->drawString(text, false, center - width / 2, y, size, c);
+}
+
+void drawMenu(tsl::gfx::Renderer *r) {
+    char line[48];
+    r->drawString(g_settings ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, WHITE);
+    r->drawString("v0.4.7  -  MZee", false, 22, 80, 18, GREY);
+    if (!g_settings && g_freeBytes >= 0) {
+        bool full = g_freeBytes < (1LL << 30);
+        if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
+        else      snprintf(line, sizeof(line), "SD %.1f GB", g_freeBytes / 1073741824.0);
+        s32 w = r->drawString(line, false, 0, 0, 20, { 0x0, 0x0, 0x0, 0x0 }).first;
+        r->drawString(line, false, FB_W - 24 - w, 50, 20, full ? WARN : GREY);
+    }
+    // the shared cards behind the rows
+    const tsl::Color panel = panelColor(), face = cardColor();
+    if (g_settings) card(r, CARD_X, 104, CARD_W, SET_ROWS * 72, 18, face, panel);
+    else            card(r, CARD_X, 272, CARD_W, 4 * 64, 18, face, panel);
+
+    for (int i = 0; i < rowCount(); i++) {
+        const Rect b = rowRect(i);
+        const char *value;
+        const char *name = rowName(i, &value);
+        bool selected = i == g_row;
+        if (!g_settings && i == ROW_RECORD) {
+            card(r, b.x, b.y, b.w, b.h, 22, ACCENTS[g_accent], panel);
+            s32 w = r->drawString(name, false, 0, 0, 28, { 0x0, 0x0, 0x0, 0x0 }).first;
+            s32 sx = b.x + (b.w - w - 40) / 2;
+            if (g_recording) roundRect(r, sx + 2, b.y + 32, 20, 20, 4, WHITE);
+            else             roundRect(r, sx, b.y + 30, 24, 24, 12, WHITE);
+            r->drawString(name, false, sx + 40, b.y + 52, 28, WHITE);
+        } else if (!g_settings && (i <= ROW_CAPSULE || i == ROW_QUIT)) {
+            card(r, b.x, b.y, b.w, b.h, 16, face, panel);
+            centerText(r, name, b.x + b.w / 2, b.y + b.h / 2 + 8, 23, i == ROW_PAUSE && !g_recording ? GREY : WHITE);
+        } else {
+            if (i != (g_settings ? 0 : (int)ROW_LIMIT)) r->drawRect(b.x + 16, b.y, b.w - 32, 1, LINE);
+            r->drawString(name, false, b.x + 18, b.y + b.h / 2 + 8, 24, WHITE);
+            if (value) textRight(r, value, b.x + b.w - 18, b.y + b.h / 2 + 8, 22, VALUE);
+        }
+        if (selected) ring(r, b.x, b.y, b.w, b.h, i == ROW_RECORD && !g_settings ? 22 : 16, glow());
+    }
+    footer(r, "\uE0E1  Back", "\uE0E0  OK");
 }
 
 // "rec_20261227_080639.mkv" -> "27/12 08:06"
@@ -433,28 +550,12 @@ public:
     void draw(tsl::gfx::Renderer *r) override {
         r->fillScreen({ 0x0, 0x0, 0x0, 0x0 });
         g_blink++;
-        char line[64];
 
         if (g_menu) {
             g_tick++;
-            roundRect(r, 0, 0, FB_W, FB_H, 0, PANEL, true);
-            if (g_list) { drawList(r); return; }
-            if (g_settings)            snprintf(line, sizeof(line), "v0.4.6  -  MZee");
-            else if (g_freeBytes >= 0) snprintf(line, sizeof(line), "v0.4.6  -  MZee     SD %.1f GB", g_freeBytes / 1073741824.0);
-            else                       snprintf(line, sizeof(line), "v0.4.6  -  MZee");
-            header(r, g_settings ? TR("Pengaturan", "Settings") : "NXRec", line);
-            if (!g_settings && g_freeBytes >= 0 && g_freeBytes < (1LL << 30))
-                textRight(r, TR("SD penuh!", "SD full!"), FB_W - 24, 52, 24, WARN);
-            for (int i = 0; i < rowCount(); i++) {
-                s32 y = ROW_Y + i * ROW_STEP;
-                const char *value;
-                const char *name = rowName(i, &value);
-                bool off = !g_settings && i == ROW_PAUSE && !g_recording;
-                rowFrame(r, y, ROW_H, i == g_row);
-                r->drawString(name, false, 28, y + 45, 26, off ? GREY : WHITE);
-                if (value) textRight(r, value, FB_W - 28, y + 45, 23, VALUE);
-            }
-            footer(r, "\uE0E1  Back", "\uE0E0  OK");
+            card(r, 0, 0, FB_W, FB_H, 0, panelColor(), panelColor());
+            if (g_list) drawList(r);
+            else        drawMenu(r);
             return;
         }
 
@@ -487,26 +588,30 @@ public:
         if (rec)
             for (char *p = shape; *p; p++) if (*p >= '0' && *p <= '9') *p = '0';
         s32 textW = r->drawString(shape, false, 0, 0, size, { 0x0, 0x0, 0x0, 0x0 }).first;
-        g_capW = std::min<s32>(rec ? 146 + textW + 22 : 80 + textW + 16 + 62, FB_W);
+        g_capW = std::min<s32>(rec ? 168 + textW + 22 : 80 + textW + 16 + 62, FB_W);
 
         const s32 x = std::min<s32>(g_offX, FB_W - g_capW), y = g_offY;
-        roundRect(r, x, y, g_capW, CAP_H, CAP_H / 2, { 0x0, 0x0, 0x1, 0x8 }, true);   // semi transparent
-        roundRect(r, x + 6, y + 6, 60, 60, 30, { 0xF, 0xF, 0xF, 0xD });
+        roundRect(r, x, y, g_capW, CAP_H, CAP_H / 2, { 0x1, 0x1, 0x2, CAP_ALPHA[g_calpha] }, true);
         if (rec) {
-            roundRect(r, x + 25, y + 25, 22, 22, 5, RED);                // stop
-            roundRect(r, x + 72, y + 6, 60, 60, 30, { 0x6, 0x6, 0x7, 0xC });
+            roundRect(r, x + 6, y + 6, 60, 60, 30, RED);                 // stop
+            roundRect(r, x + 25, y + 25, 22, 22, 5, WHITE);
+            roundRect(r, x + 72, y + 6, 60, 60, 30, { 0x4, 0x4, 0x5, 0xF });
             if (g_paused) {                                             // play triangle
                 for (s32 i = 0; i < 24; i++) r->drawRect(x + 93 + i, y + 23 + (i + 1) / 2, 1, 26 - (i + 1), WHITE);
             } else {
                 roundRect(r, x + 90, y + 23, 8, 26, 3, WHITE);
                 roundRect(r, x + 106, y + 23, 8, 26, 3, WHITE);
             }
-            if (!g_paused || (g_blink / 30) % 2 == 0)                   // the timer blinks while paused
-                r->drawString(line, false, x + 146, y + 36 + (s32)size / 3, size, g_paused ? WARN : WHITE);
+            bool blinkOn = (g_blink / 30) % 2 == 0;
+            if (g_paused || blinkOn)                                     // red light, steady while paused
+                roundRect(r, x + 146, y + 30, 12, 12, 6, g_paused ? WARN : RED);
+            if (!g_paused || blinkOn)                                    // the timer blinks while paused
+                r->drawString(line, false, x + 168, y + 36 + (s32)size / 3, size, g_paused ? WARN : WHITE);
         } else {
+            roundRect(r, x + 6, y + 6, 60, 60, 30, WHITE);
             roundRect(r, x + 14, y + 14, 44, 44, 22, RED);
             r->drawString(line, false, x + 80, y + 46, size, WHITE);
-            textRight(r, "X", x + g_capW - 24, y + 47, 30, WHITE);
+            textRight(r, "X", x + g_capW - 24, y + 47, 30, GREY);
         }
         if (g_freeBytes >= 0 && g_freeBytes < (1LL << 30)) {
             const char *warn = TR("SD penuh, tidak bisa merekam", "SD full, cannot record");
@@ -540,13 +645,25 @@ class HudGui : public tsl::Gui {
     void pause() { if (g_recording) send(g_paused ? "RESUME" : "PAUSE"); }
 
     void change(int row, int dir) {
-        if (!g_settings) return;
-        if (row == SET_LIMIT) {
-            g_limit = (g_limit + dir + 8) % 8;
-            writeNumber("sdmc:/config/nxrec/limit.txt", LIMITS[g_limit]);
-        } else if (row == SET_SPLIT) {
-            g_split = (g_split + dir + SPLIT_COUNT) % SPLIT_COUNT;
-            writeNumber("sdmc:/config/nxrec/split.txt", SPLITS[g_split]);
+        if (!g_settings) {
+            if (row == ROW_LIMIT) {
+                g_limit = (g_limit + dir + 8) % 8;
+                writeNumber("sdmc:/config/nxrec/limit.txt", LIMITS[g_limit]);
+            } else if (row == ROW_SPLIT) {
+                g_split = (g_split + dir + SPLIT_COUNT) % SPLIT_COUNT;
+                writeNumber("sdmc:/config/nxrec/split.txt", SPLITS[g_split]);
+            } else if (row == ROW_KEYS) {
+                g_pair = (g_pair + dir + NX_PAIR_COUNT) % NX_PAIR_COUNT;
+                saveKeys();
+            }
+            return;
+        }
+        if (row == SET_MALPHA || row == SET_CALPHA) {
+            int &v = row == SET_MALPHA ? g_malpha : g_calpha;
+            v = (v + dir + 3) % 3;
+            char text[16];
+            snprintf(text, sizeof(text), "%d %d\n", g_malpha, g_calpha);
+            writeText("sdmc:/config/nxrec/alpha.txt", text);
         } else if (row == SET_POS) {
             g_pos = (g_pos >= 4 ? 0 : (g_pos + dir + 4) % 4);
             preset();
@@ -555,9 +672,6 @@ class HudGui : public tsl::Gui {
             g_size = (g_size + dir + 3) % 3;
             preset();
             savePosition();
-        } else if (row == SET_KEYS) {
-            g_pair = (g_pair + dir + NX_PAIR_COUNT) % NX_PAIR_COUNT;
-            saveKeys();
         } else if (row == SET_VIS) {
             g_vis = (g_vis + dir + 3) % 3;
             writeNumber("sdmc:/config/nxrec/record_vis.txt", g_vis);
@@ -570,7 +684,7 @@ class HudGui : public tsl::Gui {
 
     void leaveSettings() {
         g_settings = false;
-        g_row = ROW_SETTINGS;
+        g_row = ROW_MORE;
     }
 
     // Same as the other overlays: B on the first page returns to the Ultrahand menu.
@@ -618,8 +732,9 @@ class HudGui : public tsl::Gui {
         else if (row == ROW_PAUSE)     { if (g_recording) { pause(); openMenu(false); } }
         else if (row == ROW_FILES)     openList();
         else if (row == ROW_CAPSULE)   openMenu(false);
-        else if (row == ROW_SETTINGS)  { g_settings = true; g_row = 0; }
+        else if (row == ROW_MORE)      { g_settings = true; g_row = 0; }
         else if (row == ROW_QUIT)      tsl::Overlay::get()->close();
+        else                           change(row, dir);
     }
 
     void touch() {
@@ -664,10 +779,13 @@ class HudGui : public tsl::Gui {
                 else                   back();
                 return;
             }
-            y -= ROW_Y;
-            if (x < 10 || x >= FB_W - 10 || y < 0 || y % ROW_STEP >= ROW_H || y / ROW_STEP >= rowCount()) return;
-            g_row = y / ROW_STEP;
-            activate(g_row, 1);
+            for (int i = 0; i < rowCount(); i++) {
+                const Rect b = rowRect(i);
+                if (x < b.x || x >= b.x + b.w || y < b.y || y >= b.y + b.h) continue;
+                g_row = i;
+                activate(i, 1);
+                return;
+            }
         } else {
             s32 x = (m_lastX - g_x) / scale();
             if (x < 70)                              command();
@@ -728,10 +846,18 @@ public:
                 else if (down & HidNpadButton_B)   g_list = false;
             }
         } else if (g_menu && !combo) {
-            if (down & HidNpadButton_AnyUp)    g_row = (g_row + rowCount() - 1) % rowCount();
-            if (down & HidNpadButton_AnyDown)  g_row = (g_row + 1) % rowCount();
-            if (down & HidNpadButton_AnyLeft)  change(g_row, -1);
-            if (down & HidNpadButton_AnyRight) change(g_row, 1);
+            const bool three = !g_settings && g_row >= ROW_PAUSE && g_row <= ROW_CAPSULE;   // side by side
+            if (down & HidNpadButton_AnyUp)    g_row = three ? (int)ROW_RECORD
+                                                   : !g_settings && g_row == ROW_LIMIT ? (int)ROW_PAUSE
+                                                   : (g_row + rowCount() - 1) % rowCount();
+            else if (down & HidNpadButton_AnyDown) g_row = three ? (int)ROW_LIMIT : (g_row + 1) % rowCount();
+            else if (down & HidNpadButton_AnyLeft) {
+                if (three) g_row = g_row > ROW_PAUSE ? g_row - 1 : (int)ROW_CAPSULE;
+                else       change(g_row, -1);
+            } else if (down & HidNpadButton_AnyRight) {
+                if (three) g_row = g_row < ROW_CAPSULE ? g_row + 1 : (int)ROW_PAUSE;
+                else       change(g_row, 1);
+            }
             if (down & HidNpadButton_A)        activate(g_row, 1);
             else if (down & HidNpadButton_B)   { if (g_settings) leaveSettings(); else back(); }
         }

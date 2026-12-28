@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.7
+- HUD menu redesigned as cards, semi-transparent and aligned with Ultrahand
+- Bigger round capsule buttons, blinking red dot while recording, yellow timer when paused
+- Separate transparency settings for the menu and the capsule
+- Gallery: dark, light and OLED black themes, accent colors, settings panel from the side
+- Gallery: one view button for month, game or all
+- Player: tap or A shows/hides the controls without pausing; pause with X or the center button
+
 ## 0.4.6
 - Gallery: "By game" now opens a list of games to choose from
 - Capsule shows REC when there is no time limit, then 00:00 as soon as recording is started
