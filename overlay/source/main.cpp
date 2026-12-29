@@ -9,7 +9,6 @@
 #include <cstring>
 #include <dirent.h>
 #include <sys/stat.h>
-#include <unistd.h>
 #include "../../common/keys.h"
 #include "../../common/sysset.h"
 #include "../../common/lang.h"
@@ -289,8 +288,7 @@ int readSettingsFile(const char *path, char *buf, size_t *len) {
 bool writeWhole(const char *path, const char *data, size_t len) {
     FILE *f = fopen(path, "wb");
     if (!f) return false;
-    bool ok = fwrite(data, 1, len, f) == len && fflush(f) == 0;
-    fsync(fileno(f));
+    const bool ok = fwrite(data, 1, len, f) == len && fflush(f) == 0;
     return fclose(f) == 0 && ok;
 }
 
