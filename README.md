@@ -13,7 +13,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Timer limit from 30 seconds to 1 hour, or unlimited
 - File split from 30 seconds to 30 minutes, plus automatic split below the FAT32 4 GB limit
 - Pause and resume
-- Stops by itself when free space drops under 1 GB or nothing new arrives for 2 minutes
+- Stops by itself when free space drops under the chosen limit (500 MB, 1 GB or 2 GB) or nothing new arrives for 2 minutes
 - Recordings are sorted into month folders
 
 **HUD overlay (Tesla / Ultrahand)**
@@ -22,6 +22,8 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Choose whether the capsule appears in the video
 - Themes: follow Ultrahand, dark, OLED black or light
 - Adjustable opacity for the menu and the capsule
+- Place, resize and restyle the capsule on a darkened screen with the sticks
+- Optional vibration, and a capsule that fades while recording
 - English and Indonesian
 
 **Gallery (homebrew app)**
@@ -30,7 +32,9 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Three grid sizes
 - Dark, light and OLED black themes with three accent colors
 - Clean player screen: show or hide the controls with a tap
-- Send a video to your phone as MP4 over Wi-Fi with a QR code, with a preview on the phone, optionally deleting it after sending
+- Send up to 10 videos to your phone as MP4 over Wi-Fi with one QR code, with previews, optionally deleting them after sending
+- Cut a clip without re-encoding, save a photo from a video, play at 0.5x or 2x
+- Lock videos against deletion, and see how much space they use
 
 ## Requirements
 - Nintendo Switch running Atmosphère (developed on firmware 23.0.1, Atmosphère 1.12.3)

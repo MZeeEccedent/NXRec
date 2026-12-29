@@ -22,6 +22,7 @@ typedef struct {
     bool             have_frame, eof, flushed, paused, ended;
     int64_t          frame_ms, pos_ms, dur_ms, skip_ms;
     int64_t          audio_end_ms, base_ms;
+    int              speed;                  // percent: 50, 100 or 200
     uint32_t         base_tick;
     SDL_AudioDeviceID audio;
 } Player;
@@ -60,6 +61,7 @@ static void player_close(Player *p) {
 static bool player_open(Player *p, const char *path) {
     memset(p, 0, sizeof(*p));
     p->vi = p->ai = -1;
+    p->speed = 100;
     // Without "file:" FFmpeg reads "sdmc:" as the name of a protocol.
     char url[160];
     snprintf(url, sizeof(url), "file:%s", path);
@@ -103,7 +105,8 @@ static bool player_open(Player *p, const char *path) {
 }
 
 static int64_t audio_queued_ms(const Player *p) {
-    return p->audio ? SDL_GetQueuedAudioSize(p->audio) / (AUDIO_RATE * 4 / 1000) : 0;
+    // in the recording's time, not the time it takes to play
+    return p->audio ? (int64_t)(SDL_GetQueuedAudioSize(p->audio) / (AUDIO_RATE * 4 / 1000)) * p->speed / 100 : 0;
 }
 
 // Decoder output may be planar float (AAC) or packed 16 bit (old PCM files).
@@ -129,7 +132,14 @@ static void queue_audio_frame(Player *p, int64_t ms) {
             }
         }
     }
-    SDL_QueueAudio(p->audio, out, n * 4);
+    if (p->speed == 100) {
+        SDL_QueueAudio(p->audio, out, n * 4);
+    } else {                                     // skip or repeat samples (the pitch follows)
+        static int16_t scaled[8192 * 2 * 2];
+        const int count = n * 100 / p->speed;
+        for (int i = 0; i < count; i++) memcpy(scaled + i * 2, out + (int64_t)i * p->speed / 100 * 2, 4);
+        SDL_QueueAudio(p->audio, scaled, count * 4);
+    }
     p->audio_end_ms = ms + n * 1000 / AUDIO_RATE;
 }
 
@@ -192,7 +202,7 @@ static bool player_update(Player *p) {
             p->base_ms = clock;
             p->base_tick = now;
         } else {
-            clock = p->base_ms + (now - p->base_tick);
+            clock = p->base_ms + (int64_t)(now - p->base_tick) * p->speed / 100;
         }
     }
     // After a seek (also while paused) decode up to the target first.

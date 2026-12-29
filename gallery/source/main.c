@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <time.h>
 #include <SDL_ttf.h>
 #include <switch.h>
 #include "../../common/lang.h"
@@ -13,6 +15,9 @@
 #include "mp4.h"
 #include "qrcodegen.h"
 #include "share.h"
+#include "cut.h"
+#include "photo.h"
+#include "../../common/locks.h"
 
 #define VIDEO_DIR "sdmc:/videos/NXRec"
 #define GRID_X 32
@@ -36,7 +41,11 @@ static int           g_sel, g_top;
 static char          g_current[NX_NAME_MAX];   // file the recorder is writing
 static SDL_Renderer *g_ren;
 static TTF_Font     *g_big, *g_mid, *g_small, *g_icon;   // g_icon: the system's button symbols
-static Mp4           g_mp4;
+static Mp4           g_mp4[SHARE_MAX_FILES];   // one for each recording being sent
+static char          g_mark[SHARE_MAX_FILES][NX_NAME_MAX];
+static int           g_marks, g_selecting;     // picking several recordings to send
+static uint64_t      g_used_bytes;             // all recordings together
+static int64_t       g_free_bytes = -1;
 
 typedef struct { char name[NX_NAME_MAX]; SDL_Texture *tex; uint32_t used; } Thumb;
 static Thumb g_thumbs[SLOTS];
@@ -122,6 +131,60 @@ static const char *game_label(uint64_t key) {
     }
     return name;
 }
+static int is_locked(const char *name) { return nx_locked(base_name(name)); }
+
+// Rewrites the list without "name", or with it added.
+static void toggle_lock(const char *name) {
+    const char *base = base_name(name);
+    const bool was = nx_locked(base);
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/nxrec", 0777);
+    FILE *in = fopen(NX_LOCK_PATH, "r"), *out = fopen(NX_LOCK_PATH ".new", "w");
+    if (out) {
+        char line[256];
+        while (in && fgets(line, sizeof(line), in)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0] && strcmp(line, base)) fprintf(out, "%s\n", line);
+        }
+        if (!was) fprintf(out, "%s\n", base);
+    }
+    if (in) fclose(in);
+    if (out && fclose(out) == 0) {
+        remove(NX_LOCK_PATH);
+        rename(NX_LOCK_PATH ".new", NX_LOCK_PATH);
+    }
+}
+
+static int mark_of(const char *name) {
+    for (int i = 0; i < g_marks; i++)
+        if (!strcmp(g_mark[i], name)) return i;
+    return -1;
+}
+
+// False if ten are marked already.
+static bool toggle_mark(const char *name) {
+    const int at = mark_of(name);
+    if (at >= 0) {
+        memmove(g_mark[at], g_mark[at + 1], (g_marks - at - 1) * NX_NAME_MAX);
+        g_marks--;
+    } else if (g_marks < SHARE_MAX_FILES) {
+        snprintf(g_mark[g_marks++], NX_NAME_MAX, "%s", name);
+    } else return false;
+    return true;
+}
+
+static void measure_storage(void) {
+    g_used_bytes = 0;
+    for (int i = 0; i < g_total; i++) {
+        char path[256];
+        struct stat st;
+        snprintf(path, sizeof(path), VIDEO_DIR "/%s", g_all[i].name);
+        if (stat(path, &st) == 0) g_used_bytes += st.st_size;
+    }
+    struct statvfs vfs;
+    g_free_bytes = statvfs("sdmc:/", &vfs) == 0 ? (int64_t)vfs.f_bavail * vfs.f_frsize : -1;
+}
+
 static int is_recording(const Item *it) { return strcmp(base_name(it->name), g_current) == 0; }
 static void clamp_top(int top);
 
@@ -143,6 +206,7 @@ static void scan(void) {
     read_current();
     library_scan(VIDEO_DIR);
     show_view();
+    measure_storage();
 }
 
 static void month_label(char *out, size_t n, uint64_t key) {
@@ -328,10 +392,10 @@ static void fit_text(char *out, size_t n, const char *s, TTF_Font *f, int max) {
 
 // ---- screens ----
 // Footer: small button symbols with short labels, on the right. Also touch targets.
-enum { ACT_NONE, ACT_OPEN, ACT_DELETE, ACT_SEND, ACT_SETTINGS, ACT_EXIT, ACT_BACK };
+enum { ACT_NONE, ACT_OPEN, ACT_DELETE, ACT_SEND, ACT_SETTINGS, ACT_EXIT, ACT_BACK, ACT_SELECT, ACT_LOCK };
 typedef struct { int act; const char *icon, *key, *label; } Hint;   // key: shown if the symbol font is missing
 typedef struct { int x0, x1, act; } Zone;
-static Zone g_foot[6];
+static Zone g_foot[10];
 static int  g_foot_count;
 
 #define HINT_OPEN(text)     { ACT_OPEN,     "\uE0E0", "A", text }
@@ -339,6 +403,8 @@ static int  g_foot_count;
 #define HINT_DELETE         { ACT_DELETE,   "\uE0E2", "X", TR("Hapus", "Delete") }
 #define HINT_SEND           { ACT_SEND,     "\uE0E3", "Y", TR("Kirim", "Send") }
 #define HINT_SETTINGS       { ACT_SETTINGS, "\uE0B6", "-", TR("Pengaturan", "Settings") }
+#define HINT_SELECT         { ACT_SELECT,   "\uE0E6", "ZL", TR("Pilih", "Select") }
+#define HINT_LOCK           { ACT_LOCK,     "\uE0E7", "ZR", TR("Kunci", "Lock") }
 #define HINT_EXIT           { ACT_EXIT,     "\uE0B5", "+", TR("Keluar", "Exit") }
 
 // Draws one symbol and label at x; returns the width used.
@@ -371,9 +437,14 @@ static void draw_footer(const char *message, const Hint *hints, int count) {
         g_foot[g_foot_count].x0 = x - 13;
         g_foot[g_foot_count].x1 = x + hint(0, 0, TH.text, &hints[i], false) + 13;
         g_foot[g_foot_count++].act = hints[i].act;
-        x -= 28;
+        x -= 24;
     }
-    if (message) mid_text(g_small, 32, FOOT_Y + 19, ACCENT, message);
+    if (message) {                                   // a small note above the footer
+        const int w = text_width(g_small, message);
+        const SDL_Color shade = { 0, 0, 0, 220 };
+        rbox(640 - w / 2 - 20, FOOT_Y - 56, w + 40, 40, 20, shade);
+        mid_center(g_small, 640, FOOT_Y - 36, WHITE, message);
+    }
 }
 
 enum { SET_THEME, SET_ACCENT, SET_GRID, SET_SORT, SET_LANG, SET_AUTODEL, SET_ROWS };
@@ -453,7 +524,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.5.0 - MZee"), 31, TH.sub, "v0.5.0 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.0 - MZee"), 31, TH.sub, "v0.6.0 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
@@ -491,11 +562,13 @@ static void draw_view_menu(void) {
 }
 
 static void draw_header(const char *title, int count) {
-    char line[128], num[16];
-    fit_text(line, sizeof(line), title, g_big, 700);
+    char line[128], info[128];
+    fit_text(line, sizeof(line), title, g_big, 520);
     text(g_big, 32, 16, TH.text, line);
-    snprintf(num, sizeof(num), "%d", count);
-    text(g_small, 44 + text_width(g_big, line), 27, TH.sub, num);
+    int n = snprintf(info, sizeof(info), "%d  \u00B7  %.1f GB", count, g_used_bytes / 1073741824.0);
+    if (g_free_bytes >= 0)
+        snprintf(info + n, sizeof(info) - n, "  \u00B7  %s %.1f GB", TR("SD sisa", "SD free"), g_free_bytes / 1073741824.0);
+    text(g_small, 52 + text_width(g_big, line), 27, TH.sub, info);
     rbox(VIEW_X, 14, VIEW_W, 40, 20, TH.card);
     mid_text(g_small, VIEW_X + 16, 34, TH.sub, "R3");
     mid_text(g_mid, VIEW_X + 56, 34, TH.text, view_name(g_view));
@@ -597,14 +670,35 @@ static void draw_grid(bool confirm, const char *message, int settings_row) {
             rbox(px + 6, py + gr->pic_h - 31, w + 14, 26, 13, shade);
             mid_text(g_small, px + 13, py + gr->pic_h - 18, WHITE, line);
         }
+        if (g_selecting) {                             // a tick box
+            const int at = mark_of(it->name);
+            rbox(px + 8, py + 8, 30, 30, 15, WHITE);
+            rbox(px + 11, py + 11, 24, 24, 12, at >= 0 ? ACCENT : TH.field);
+        } else if (strstr(it->name, " (clip)")) {
+            rbox(px + 6, py + 6, text_width(g_small, "KLIP") + 16, 26, 13, shade);
+            mid_text(g_small, px + 14, py + 19, WHITE, g_lang ? "CLIP" : "KLIP");
+        }
+        if (is_locked(it->name)) {
+            const char *tag = TR("Terkunci", "Locked");
+            const int w = text_width(g_small, tag);
+            rbox(px + gr->pic_w - w - 20, py + 6, w + 14, 26, 13, ACCENT);
+            mid_text(g_small, px + gr->pic_w - w - 13, py + 19, WHITE, tag);
+        }
         nice_name(name, sizeof(name), it->name);
         text(g_small, px + 2, py + gr->pic_h + 6, on ? TH.text : TH.sub, name);
     }
-    const Hint all[] = { HINT_OPEN(TR("Putar", "Play")), HINT_DELETE, HINT_SEND, HINT_SETTINGS, HINT_EXIT };
-    const Hint grouped[] = { HINT_BACK(TR("Daftar", "List")), HINT_OPEN(TR("Putar", "Play")), HINT_DELETE, HINT_SEND,
-                             HINT_SETTINGS, HINT_EXIT };
-    if (g_view == VIEW_ALL) draw_footer(message, all, 5);
-    else                    draw_footer(message, grouped, 6);
+    if (g_selecting) {
+        char send[48];
+        snprintf(send, sizeof(send), "%s %d/%d", TR("Kirim", "Send"), g_marks, SHARE_MAX_FILES);
+        const Hint pick[] = { HINT_BACK(TR("Batal", "Cancel")), HINT_OPEN(TR("Tandai", "Mark")),
+                              { ACT_SEND, "\uE0E3", "Y", send } };
+        draw_footer(message, pick, 3);
+    } else {
+        const Hint all[] = { HINT_BACK(TR("Daftar", "List")), HINT_OPEN(TR("Putar", "Play")), HINT_DELETE, HINT_SEND,
+                             HINT_SELECT, HINT_LOCK, HINT_SETTINGS, HINT_EXIT };
+        if (g_view == VIEW_ALL) draw_footer(message, all + 1, 7);
+        else                    draw_footer(message, all, 8);
+    }
     if (confirm) {
         box(0, 0, 1280, 720, 0, 0, 0, 130);
         rbox(360, 240, 560, 230, 22, TH.card);
@@ -637,12 +731,6 @@ static void draw_prepare(const char *title, int percent) {
     SDL_RenderPresent(g_ren);
 }
 
-// The first picture of the recording and its length, for the page the phone opens.
-static void share_picture(const char *path, int seconds) {
-    static uint8_t y[THUMB_W * THUMB_H], u[THUMB_W * THUMB_H / 4], v[THUMB_W * THUMB_H / 4];
-    share_info(seconds, thumb_decode(path, y, u, v) ? y : NULL, u, v, THUMB_W, THUMB_H);
-}
-
 static void draw_share(const uint8_t *qr, const char *url, const char *title) {
     fill(0, 0, 1280, 720, TH.bg);
     text(g_big, 60, 40, TH.text, TR("Kirim ke HP", "Send to phone"));
@@ -660,32 +748,58 @@ static void draw_share(const uint8_t *qr, const char *url, const char *title) {
     text(g_small, 560, 360, TH.sub, TR("Atau ketik alamat ini:", "Or type this address:"));
     text(g_mid, 560, 396, TH.text, url);
     char line[96];
-    const bool done = SDL_AtomicGet(&g_share.done);
-    snprintf(line, sizeof(line), "MP4 %.1f MB  -  %s %.1f MB", g_share.size / 1048576.0,
+    double total = 0;
+    int arrived = 0;
+    for (int i = 0; i < g_share.count; i++) {
+        total += g_share.file[i].size;
+        arrived += SDL_AtomicGet(&g_share.file[i].done) != 0;
+    }
+    snprintf(line, sizeof(line), "MP4 %.1f MB  -  %s %.1f MB", total / 1048576.0,
              TR("terkirim", "sent"), SDL_AtomicGet(&g_share.sent_kb) / 1024.0);
     text(g_mid, 560, 460, ACCENT, line);
-    if (done) text(g_mid, 560, 500, ACCENT, TR("Selesai terkirim.", "Transfer complete."));
+    snprintf(line, sizeof(line), "%d / %d %s", arrived, g_share.count, TR("selesai terkirim", "transferred"));
+    text(g_mid, 560, 500, arrived ? ACCENT : TH.sub, line);
     text(g_small, 560, 540, TH.sub, g_autodel
-         ? TR("Rekaman akan DIHAPUS dari Switch setelah terkirim.", "The video will be DELETED from the Switch once sent.")
+         ? TR("Video yang selesai diunduh akan DIHAPUS dari Switch.", "Downloaded videos will be DELETED from the Switch.")
          : TR("Tetap di layar ini sampai unduhan selesai.", "Stay on this screen until the download ends."));
     const Hint hints[] = { HINT_BACK(TR("Selesai", "Done")) };
     draw_footer(NULL, hints, 1);
     SDL_RenderPresent(g_ren);
 }
 
+// What the player is doing besides playing.
+typedef struct {
+    bool    cutting, saving;
+    int64_t from, to;                  // -1 = not chosen: the start / the end
+    int     percent;                   // while saving
+    const char *note;
+} Edit;
+
+// The buttons at the top right of the player, from right to left.
+#define TOOL_W 112
+#define TOOL_X(i) (1256 - (TOOL_W + 8) * ((i) + 1))
+
 // Player controls, always dark over the picture.
-static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bool osd) {
+static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bool osd, const Edit *e) {
     SDL_SetRenderDrawColor(g_ren, 0, 0, 0, 255);
     SDL_RenderClear(g_ren);
     if (tex) SDL_RenderCopy(g_ren, tex, NULL, NULL);
+    const SDL_Color shade = { 0, 0, 0, 150 }, track = { 255, 255, 255, 80 };
     if (osd) {
-        const SDL_Color shade = { 0, 0, 0, 150 }, track = { 255, 255, 255, 80 };
-        char now[16], end[16];
+        char now[16], end[16], name[160];
         int64_t pos = p->pos_ms < 0 ? p->skip_ms : p->pos_ms;
         rbox(24, 22, 60, 60, 30, shade);
         text(g_big, 54 - text_width(g_big, "<") / 2, 52 - ink_middle(g_big, '<'), WHITE, "<");
-        rbox(100, 28, text_width(g_mid, title) + 40, 48, 24, shade);
-        mid_text(g_mid, 120, 52, WHITE, title);
+        fit_text(name, sizeof(name), title, g_mid, e->cutting ? 560 : 680);
+        rbox(100, 28, text_width(g_mid, name) + 40, 48, 24, shade);
+        mid_text(g_mid, 120, 52, WHITE, name);
+        const char *speed = p->speed == 200 ? "2x" : p->speed == 50 ? "0.5x" : "1x";
+        const char *normal[] = { TR("Potong", "Cut"), TR("Foto", "Photo"), speed };
+        const char *cut[] = { TR("Simpan", "Save"), TR("Akhir", "End"), TR("Awal", "Start") };
+        for (int i = 0; i < 3; i++) {
+            rbox(TOOL_X(i), 28, TOOL_W, 48, 24, e->cutting && i == 0 ? ACCENT : shade);
+            mid_center(g_mid, TOOL_X(i) + TOOL_W / 2, 52, WHITE, e->cutting ? cut[i] : normal[i]);
+        }
         rbox(584, 304, 112, 112, 56, shade);
         if (p->paused) {                                              // play triangle
             for (int i = 0; i < 44; i++) box(624 + i, 334 + (i * 26) / 44, 1, 52 - (i * 52) / 44, 255, 255, 255, 255);
@@ -695,10 +809,13 @@ static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bo
         }
         rbox(400, 320, 80, 80, 40, shade);
         rbox(800, 320, 80, 80, 40, shade);
-        mid_center(g_mid, 440, 360, WHITE, "-10");
-        mid_center(g_mid, 840, 360, WHITE, "+10");
-        text(g_small, 64, 586, WHITE, TR("A  Bersihkan    X  Jeda    Kiri/Kanan  10 dtk    L/R  1 mnt",
-                                        "A  Clear    X  Pause    Left/Right  10 s    L/R  1 min"));
+        mid_center(g_mid, 440, 360, WHITE, e->cutting ? "-1" : "-10");
+        mid_center(g_mid, 840, 360, WHITE, e->cutting ? "+1" : "+10");
+        text(g_small, 64, 586, WHITE, e->cutting
+             ? TR("ZL  Awal    ZR  Akhir    A  Simpan    B  Batal    Kiri/Kanan  1 dtk    L/R  10 dtk",
+                  "ZL  Start    ZR  End    A  Save    B  Cancel    Left/Right  1 s    L/R  10 s")
+             : TR("A  Bersihkan   X  Jeda   Y  Kecepatan   ZR  Foto   -  Potong   L/R  1 mnt",
+                  "A  Clear   X  Pause   Y  Speed   ZR  Photo   -  Cut   L/R  1 min"));
         rbox(40, 622, 1200, 68, 34, shade);
         clock_text(now, sizeof(now), (int)(pos / 1000));
         clock_text(end, sizeof(end), (int)(p->dur_ms / 1000));
@@ -707,10 +824,49 @@ static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bo
         int w = p->dur_ms ? (int)(900 * pos / p->dur_ms) : 0;
         if (w > 900) w = 900;
         rbox(190, 653, 900, 6, 3, track);
-        if (w > 6) rbox(190, 653, w, 6, 3, ACCENT);
+        if (e->cutting && p->dur_ms) {                               // the chosen part
+            const int a = e->from < 0 ? 0 : (int)(900 * e->from / p->dur_ms);
+            const int b = e->to < 0 ? 900 : (int)(900 * e->to / p->dur_ms);
+            if (b > a) box(190 + a, 648, b - a, 16, ACCENT.r, ACCENT.g, ACCENT.b, 190);
+        } else if (w > 6) rbox(190, 653, w, 6, 3, ACCENT);
         rbox(190 + w - 11, 645, 22, 22, 11, WHITE);
     }
+    char line[64];
+    const char *note = e->note;
+    if (e->saving) {
+        snprintf(line, sizeof(line), "%s %d%%", TR("Menyimpan klip...", "Saving the clip..."), e->percent);
+        note = line;
+    }
+    if (note) {
+        const int w = text_width(g_mid, note);
+        rbox(640 - w / 2 - 24, 514, w + 48, 52, 26, shade);
+        mid_center(g_mid, 640, 540, WHITE, note);
+    }
     SDL_RenderPresent(g_ren);
+}
+
+// Where a clip is saved: beside its source, named for the moment it starts.
+static void clip_path(char *out, size_t n, const char *name, int64_t from_ms) {
+    char folder[16] = "";
+    const char *slash = strrchr(name, '/');
+    if (slash && slash - name < (int)sizeof(folder) - 1) snprintf(folder, sizeof(folder), "%.*s/", (int)(slash - name), name);
+    NxName f;
+    struct stat st;
+    for (int extra = 0; extra < 100; extra++) {
+        if (nx_parse_name(name, &f)) {
+            struct tm t = { 0 };
+            t.tm_year = f.year - 1900; t.tm_mon = f.month - 1; t.tm_mday = f.day;
+            t.tm_hour = f.hour; t.tm_min = f.min; t.tm_sec = f.sec + (int)(from_ms / 1000) + extra;
+            t.tm_isdst = -1;
+            mktime(&t);
+            snprintf(out, n, VIDEO_DIR "/%s%.70s%s%s%04d-%02d-%02d %02d.%02d.%02d [%016llX].mkv", folder, f.title,
+                     strstr(f.title, "(clip)") ? "" : " (clip)", " ", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+                     t.tm_hour, t.tm_min, t.tm_sec, (unsigned long long)f.game);
+        } else {
+            snprintf(out, n, VIDEO_DIR "/%s%.*s (clip %d).mkv", folder, (int)(strlen(base_name(name)) - 4), base_name(name), extra + 1);
+        }
+        if (stat(out, &st) != 0) break;
+    }
 }
 
 typedef struct { bool down, up; int x, y, start_x, start_y; bool moved; } Touch;
@@ -763,8 +919,12 @@ int main(void) {
     SDL_Texture *tex = NULL;
     Touch touch = { 0 };
     bool playing = false, confirm = false, sharing = false, sockets = false, preparing = false;
-    char send_path[256] = "", send_name[128] = "";
-    int send_seconds = 0;
+    static char send_path[SHARE_MAX_FILES][256], send_name[SHARE_MAX_FILES][128];
+    int send_seconds[SHARE_MAX_FILES] = { 0 }, send_count = 0, send_at = 0;
+    static Cut cut;
+    Edit edit = { false, false, -1, -1, 0, NULL };
+    uint32_t note_until = 0;
+    char playing_name[NX_NAME_MAX] = "", playing_path[256] = "";
     uint32_t done_at = 0;
     static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], qr_temp[qrcodegen_BUFFER_LEN_MAX];
     char url[96] = "";
@@ -785,7 +945,39 @@ int main(void) {
         bool tap = touch.up && !touch.moved;
 
         if (playing) {
+            if (edit.note && SDL_GetTicks() > note_until) edit.note = NULL;
+#define NOTE(words) (edit.note = (words), note_until = SDL_GetTicks() + 2500)
+            if (edit.saving) {                                   // copying the clip
+                if ((down & (HidNpadButton_B | HidNpadButton_Plus)) || (osd && tap && touch.x < 120 && touch.y < 110)) {
+                    cut_close(&cut, false);
+                    edit.saving = false;
+                    NOTE(TR("Dibatalkan", "Cancelled"));
+                } else {
+                    const int r = cut_step(&cut, 2 * 1024 * 1024);
+                    edit.percent = r ? 100 : cut_percent(&cut);
+                    if (r) {
+                        edit.saving = false;
+                        if (r > 0) edit.cutting = false;
+                        NOTE(r > 0 ? TR("Klip tersimpan", "Clip saved")
+                                   : TR("Gagal menyimpan (cek sisa SD)", "Could not save (check SD space)"));
+                    }
+                }
+                draw_player(&player, tex, title, true, &edit);
+                osd = 240;
+                continue;
+            }
+            int tool = -1;                                       // 0 cut/save, 1 photo/end, 2 speed/start
+            if (osd && tap && touch.y >= 24 && touch.y < 84)
+                for (int i = 0; i < 3; i++)
+                    if (touch.x >= TOOL_X(i) && touch.x < TOOL_X(i) + TOOL_W) tool = i;
             bool back = (down & HidNpadButton_B) || (osd && tap && touch.x < 120 && touch.y < 110);
+            if (back && edit.cutting) {
+                edit.cutting = false;
+                back = false;
+                down &= ~(u64)HidNpadButton_B;
+                tap = false;
+                osd = 240;
+            }
             if (back || (down & HidNpadButton_Plus)) {
                 player_close(&player);
                 if (tex) SDL_DestroyTexture(tex);
@@ -799,24 +991,62 @@ int main(void) {
             bool pause = down & HidNpadButton_X;
             int64_t pos = player.pos_ms < 0 ? player.skip_ms : player.pos_ms;
             int jump = 0;
-            if (down & HidNpadButton_AnyLeft)  jump = -10000;
-            if (down & HidNpadButton_AnyRight) jump = 10000;
-            if (down & HidNpadButton_L)        jump = -60000;
-            if (down & HidNpadButton_R)        jump = 60000;
-            // one press shows the controls, the next clears the screen again
-            if (down & HidNpadButton_A) {
-                if (player.ended) pause = true;
-                else              osd = osd ? 0 : 240;
+            const int small = edit.cutting ? 1000 : 10000, big = edit.cutting ? 10000 : 60000;
+            if (down & HidNpadButton_AnyLeft)  jump = -small;
+            if (down & HidNpadButton_AnyRight) jump = small;
+            if (down & HidNpadButton_L)        jump = -big;
+            if (down & HidNpadButton_R)        jump = big;
+            bool save = false;
+            if (edit.cutting) {
+                if ((down & HidNpadButton_ZL) || tool == 2) { edit.from = pos; if (edit.to >= 0 && edit.to <= pos) edit.to = -1; }
+                if ((down & HidNpadButton_ZR) || tool == 1) { edit.to = pos; if (edit.from >= pos) edit.from = -1; }
+                save = (down & HidNpadButton_A) || tool == 0;
+            } else {
+                if ((down & HidNpadButton_Y) || tool == 2) {
+                    player.speed = player.speed == 100 ? 200 : player.speed == 200 ? 50 : 100;
+                    player_seek(&player, pos);                   // drop what was queued at the old speed
+                    osd = 240;
+                }
+                if ((down & HidNpadButton_ZR) || tool == 1) {
+                    char base[NX_NAME_MAX];
+                    snprintf(base, sizeof(base), "%.*s", (int)(strlen(base_name(playing_name)) - 4), base_name(playing_name));
+                    NOTE(photo_save(player.frame, VIDEO_DIR "/Foto", base, (int)pos)
+                             ? TR("Foto disimpan di videos/NXRec/Foto", "Photo saved in videos/NXRec/Foto")
+                             : TR("Gagal menyimpan foto", "Could not save the photo"));
+                }
+                if ((down & HidNpadButton_Minus) || tool == 0) {
+                    edit.cutting = true;
+                    edit.from = edit.to = -1;
+                    player_pause(&player, true);
+                    osd = 240;
+                }
+                // one press shows the controls, the next clears the screen again
+                if (down & HidNpadButton_A) {
+                    if (player.ended) pause = true;
+                    else              osd = osd ? 0 : 240;
+                }
             }
-            if (tap) {
+            if (save) {
+                const int64_t from = edit.from < 0 ? 0 : edit.from, to = edit.to < 0 ? player.dur_ms : edit.to;
+                char target[512];
+                if ((edit.from < 0 && edit.to < 0) || to - from < 1000) {
+                    NOTE(TR("Tentukan Awal atau Akhir dulu (min. 1 dtk)", "Set Start or End first (at least 1 s)"));
+                } else {
+                    clip_path(target, sizeof(target), playing_name, from);
+                    player_pause(&player, true);
+                    if (cut_begin(&cut, playing_path, target, from, to)) { edit.saving = true; edit.percent = 0; }
+                    else NOTE(TR("File tidak bisa dibuka", "Cannot open the file"));
+                }
+            }
+            if (tap && tool < 0) {
                 int dy = touch.y - 360;
                 bool middle = dy > -70 && dy < 70;
                 if (player.ended) pause = true;
                 else if (!osd) osd = 240;
                 else if (middle && touch.x >= 570 && touch.x < 710) pause = true;
-                else if (middle && touch.x >= 390 && touch.x < 490) jump = -10000;
-                else if (middle && touch.x >= 790 && touch.x < 890) jump = 10000;
-                else if (touch.y < 610) osd = 0;
+                else if (middle && touch.x >= 390 && touch.x < 490) jump = -small;
+                else if (middle && touch.x >= 790 && touch.x < 890) jump = small;
+                else if (touch.y > 100 && touch.y < 610 && !edit.cutting) osd = 0;
             }
             if (touch.up && touch.start_y >= 610 && osd && player.dur_ms) {      // tap or drag on the bar
                 int64_t to = player.dur_ms * (touch.x - 190) / 900;
@@ -839,31 +1069,41 @@ int main(void) {
                                          f->data[2], f->linesize[2]);
                 }
             }
-            if (osd > 0 && !player.paused) osd--;
-            draw_player(&player, tex, title, osd > 0);
+            if (edit.cutting) osd = 240;
+            else if (osd > 0 && !player.paused) osd--;
+            draw_player(&player, tex, title, osd > 0, &edit);
             continue;
         }
 
         if (preparing) {
             if ((down & (HidNpadButton_B | HidNpadButton_Plus)) || (tap && foot_action(touch.x, touch.y) == ACT_BACK)) {
                 preparing = false;
-                mp4_free(&g_mp4);
+                share_reset();
+                for (int i = 0; i < SHARE_MAX_FILES; i++) mp4_free(&g_mp4[i]);
                 appletSetMediaPlaybackState(false);
                 continue;
             }
-            const int state = mp4_step(&g_mp4, 3 * 1024 * 1024);
+            const int state = mp4_step(&g_mp4[send_at], 3 * 1024 * 1024);
             if (!state) {
-                draw_prepare(title, mp4_percent(&g_mp4));
+                draw_prepare(title, (send_at * 100 + mp4_percent(&g_mp4[send_at])) / send_count);
                 continue;
+            }
+            if (state > 0) {
+                static uint8_t y[THUMB_W * THUMB_H], u[THUMB_W * THUMB_H / 4], v[THUMB_W * THUMB_H / 4];
+                const bool pic = thumb_decode(send_path[send_at], y, u, v);
+                share_add(&g_mp4[send_at], send_name[send_at], send_seconds[send_at], pic ? y : NULL, u, v, THUMB_W, THUMB_H);
+                if (++send_at < send_count) {
+                    if (mp4_begin(&g_mp4[send_at], send_path[send_at])) continue;
+                }
             }
             preparing = false;
             u32 ip = 0, secret = 0;
             randomGet(&secret, sizeof(secret));
-            if (state < 0) {
-                message = TR("File ini tidak bisa diubah ke MP4", "This file cannot be turned into MP4");
+            if (state < 0 || send_at < send_count) {
+                message = TR("Ada file yang tidak bisa diubah ke MP4", "A file cannot be turned into MP4");
             } else if (R_FAILED(nifmGetCurrentIpAddress(&ip)) || !ip) {
                 message = TR("Wi-Fi belum terhubung (matikan mode pesawat)", "Wi-Fi is not connected (turn off airplane mode)");
-            } else if (!(share_picture(send_path, send_seconds), share_start(&g_mp4, send_name, secret, g_lang))) {
+            } else if (!share_start(secret, g_lang)) {
                 message = TR("Server tidak bisa dijalankan", "Could not start the server");
             } else {
                 const uint8_t *q = (const uint8_t *)&ip;
@@ -872,36 +1112,40 @@ int main(void) {
                                          qrcodegen_VERSION_MAX, qrcodegen_Mask_AUTO, true)) {
                     sharing = true;
                     done_at = 0;
+                    g_selecting = g_marks = 0;
                     continue;
                 }
-                share_stop();
             }
-            mp4_free(&g_mp4);
+            share_reset();
+            for (int i = 0; i < SHARE_MAX_FILES; i++) mp4_free(&g_mp4[i]);
             appletSetMediaPlaybackState(false);
             continue;
         }
 
         if (sharing) {
             bool leave = (down & (HidNpadButton_B | HidNpadButton_Plus)) || (tap && foot_action(touch.x, touch.y) == ACT_BACK);
-            bool remove_it = false;
             if (g_autodel && SDL_AtomicGet(&g_share.done)) {
                 if (!done_at) done_at = SDL_GetTicks() + 1;
-                else if (SDL_GetTicks() - done_at > 2000) remove_it = leave = true;
+                else if (SDL_GetTicks() - done_at > 2000) leave = true;
             }
             if (leave) {
-                if (g_autodel && SDL_AtomicGet(&g_share.done)) remove_it = true;
                 share_stop();
-                mp4_free(&g_mp4);
+                int removed = 0, failed = 0;
+                read_current();
+                for (int i = 0; g_autodel && i < g_share.count; i++) {
+                    Item probe = { 0 };
+                    snprintf(probe.name, sizeof(probe.name), "%s", nx_base(send_path[i]));
+                    if (!SDL_AtomicGet(&g_share.file[i].done) || is_recording(&probe) || is_locked(probe.name)) continue;
+                    if (remove(send_path[i]) == 0) removed++;
+                    else                           failed++;
+                }
+                share_reset();
+                for (int i = 0; i < SHARE_MAX_FILES; i++) mp4_free(&g_mp4[i]);
                 sharing = false;
                 appletSetMediaPlaybackState(false);
-                if (remove_it) {
-                    read_current();
-                    Item probe = { 0 };
-                    snprintf(probe.name, sizeof(probe.name), "%s", nx_base(send_path));
-                    if (!is_recording(&probe) && remove(send_path) == 0)
-                        message = TR("Terkirim, dan sudah dihapus dari Switch", "Sent, and deleted from the Switch");
-                    else
-                        message = TR("Terkirim, tetapi gagal menghapus", "Sent, but could not delete");
+                if (removed || failed) {
+                    message = failed ? TR("Terkirim, tetapi ada yang gagal dihapus", "Sent, but some could not be deleted")
+                                     : TR("Terkirim, dan sudah dihapus dari Switch", "Sent, and deleted from the Switch");
                     scan();
                     if (g_view != VIEW_ALL && !g_count) open_picker();
                 }
@@ -974,6 +1218,7 @@ int main(void) {
                 g_group_count = g_group = 0;    // months and games do not share positions
                 g_sel = g_top = 0;
                 g_picking = 0;
+                g_selecting = g_marks = 0;
                 save_settings();
                 show_view();
                 if (g_view != VIEW_ALL) open_picker();
@@ -1047,8 +1292,8 @@ int main(void) {
             if (down & HidNpadButton_A) play = true;
             if (down & HidNpadButton_X) ask = true;
             if (down & HidNpadButton_Y) send = true;
-            bool settings = down & HidNpadButton_Minus;
-            if (g_view != VIEW_ALL && (down & HidNpadButton_B)) { open_picker(); continue; }
+            bool settings = down & HidNpadButton_Minus, choose = down & HidNpadButton_ZL;
+            bool lock = down & HidNpadButton_ZR, back_key = down & HidNpadButton_B;
             if (touch.down && touch.moved && g_count > SHOWN) {          // swipe to scroll
                 clamp_top(top_at_touch + (touch.start_y - touch.y) / (GRIDS[g_grid].cell_h / 2) * COLS);
                 if (g_sel < g_top) g_sel = g_top;
@@ -1061,28 +1306,60 @@ int main(void) {
                 else if (act == ACT_DELETE)   ask = true;
                 else if (act == ACT_SEND)     send = true;
                 else if (act == ACT_SETTINGS) settings = true;
-                else if (act == ACT_BACK)     { open_picker(); continue; }
+                else if (act == ACT_BACK)     back_key = true;
+                else if (act == ACT_SELECT)   choose = true;
+                else if (act == ACT_LOCK)     lock = true;
                 else break;
             } else if (tap && touch.x >= GRID_X && touch.y >= GRID_Y && (touch.x - GRID_X) / gr->cell_w < COLS) {
                 int i = g_top + (touch.y - GRID_Y) / gr->cell_h * COLS + (touch.x - GRID_X) / gr->cell_w;
                 if (i < g_count && i < g_top + SHOWN) { g_sel = i; play = true; }
             }
             if (settings) { settings_row = 0; message = NULL; }
+            if (g_selecting) {                   // A marks, Y sends what is marked
+                if (play && g_count && !is_current() && !toggle_mark(g_items[g_sel].name))
+                    message = TR("Maksimal 10 video", "10 videos at most");
+                play = ask = false;
+                if (back_key || choose) g_selecting = g_marks = 0;
+            } else {
+                if (back_key && g_view != VIEW_ALL) { open_picker(); continue; }
+                if (choose && g_count) { g_selecting = 1; g_marks = 0; }
+                if (lock && g_count && !is_current()) toggle_lock(g_items[g_sel].name);
+            }
+        }
+        if (ask && g_count && is_locked(g_items[g_sel].name)) {
+            message = TR("Video terkunci, buka dulu dengan ZR", "This video is locked, press ZR to unlock");
+            ask = false;
         }
         if (ask && g_count && !is_current()) confirm = true;
-        if (send && g_count && !is_current()) {
+        if (send && g_count && (g_selecting ? g_marks > 0 : !is_current())) {
             u32 ip = 0;
-            if (!sockets) sockets = R_SUCCEEDED(socketInitializeDefault());
-            item_path(send_path, sizeof(send_path), g_sel);
-            send_seconds = g_items[g_sel].seconds;
-            const char *base = nx_base(g_items[g_sel].name);
-            snprintf(send_name, sizeof(send_name), "%.*s.mp4", (int)(strlen(base) - 4), base);
+            if (!sockets) {                  // bigger network buffers than usual: much faster sending
+                SocketInitConfig config = *socketGetDefaultInitConfig();
+                config.tcp_tx_buf_size = 0x40000;
+                config.tcp_tx_buf_max_size = 0x100000;
+                config.tcp_rx_buf_size = 0x10000;
+                config.tcp_rx_buf_max_size = 0x40000;
+                config.sb_efficiency = 8;
+                config.num_bsd_sessions = 8;
+                sockets = R_SUCCEEDED(socketInitialize(&config)) || R_SUCCEEDED(socketInitializeDefault());
+            }
+            send_count = g_selecting ? g_marks : 1;
+            for (int i = 0; i < send_count; i++) {
+                const char *item = g_selecting ? g_mark[i] : g_items[g_sel].name;
+                const char *base = nx_base(item);
+                snprintf(send_path[i], sizeof(send_path[i]), VIDEO_DIR "/%s", item);
+                snprintf(send_name[i], sizeof(send_name[i]), "%.*s.mp4", (int)(strlen(base) - 4), base);
+                send_seconds[i] = mkv_seconds(send_path[i]);
+            }
+            send_at = 0;
+            share_reset();
             if (!sockets || R_FAILED(nifmGetCurrentIpAddress(&ip)) || !ip) {
                 message = TR("Wi-Fi belum terhubung (matikan mode pesawat)", "Wi-Fi is not connected (turn off airplane mode)");
-            } else if (!mp4_begin(&g_mp4, send_path)) {
+            } else if (!mp4_begin(&g_mp4[0], send_path[0])) {
                 message = TR("File tidak bisa dibuka", "Cannot open the file");
             } else {
-                video_title(title, sizeof(title), g_items[g_sel].name);
+                if (send_count == 1) video_title(title, sizeof(title), g_selecting ? g_mark[0] : g_items[g_sel].name);
+                else                 snprintf(title, sizeof(title), "%d video", send_count);
                 preparing = true;
                 message = NULL;
                 appletSetMediaPlaybackState(true);
@@ -1095,6 +1372,9 @@ int main(void) {
             if (player_open(&player, path)) {
                 if (!player.dur_ms) player.dur_ms = g_items[g_sel].size / 640;   // unfinished file: estimate
                 video_title(title, sizeof(title), g_items[g_sel].name);
+                snprintf(playing_name, sizeof(playing_name), "%s", g_items[g_sel].name);
+                snprintf(playing_path, sizeof(playing_path), "%s", path);
+                edit = (Edit){ false, false, -1, -1, 0, NULL };
                 playing = true;
                 osd = 240;
                 message = NULL;
@@ -1107,8 +1387,9 @@ int main(void) {
         load_one_thumb();
     }
     if (playing) player_close(&player);
-    share_stop();
-    mp4_free(&g_mp4);
+    cut_close(&cut, false);
+    share_reset();
+    for (int i = 0; i < SHARE_MAX_FILES; i++) mp4_free(&g_mp4[i]);
     if (sockets) socketExit();
 
 quit:

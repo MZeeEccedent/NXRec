@@ -520,6 +520,51 @@ namespace tsl {
             // NXRec: move the layer (1920x1080 layer coordinates)
             static void moveTo(float x, float y) { viSetLayerPosition(&get().m_layer, x, y); }
 
+            // NXRec: darken the whole screen behind the panel with a second, one-colour layer.
+            // Every step is checked: if the system refuses, there is just no darkening.
+            static void dim(bool on) {
+                static ViLayer layer;
+                static NWindow window;
+                static Framebuffer fb;
+                static int made = 0;            // how many steps succeeded
+                Renderer &r = get();
+                if (!on) {
+                    if (made >= 3) framebufferClose(&fb);
+                    if (made >= 2) nwindowClose(&window);
+                    if (made >= 1) viDestroyManagedLayer(&layer);
+                    made = 0;
+                    return;
+                }
+                if (made) return;
+                u64 id = 0;
+                if (R_FAILED(viCreateManagedLayer(&r.m_display, static_cast<ViLayerFlags>(0), 0, &id))) return;
+                const u64 ours = __nx_vi_layer_id;
+                __nx_vi_layer_id = id;
+                const Result rc = viCreateLayer(&r.m_display, &layer);
+                __nx_vi_layer_id = ours;
+                if (R_FAILED(rc)) return;
+                made = 1;
+                viSetLayerScalingMode(&layer, ViScalingMode_FitToLayer);
+                if (s32 z = 0; R_SUCCEEDED(viGetZOrderCountMax(&r.m_display, &z)) && z > 1) {
+                    viSetLayerZ(&layer, z - 1);
+                    viSetLayerZ(&r.m_layer, z);
+                }
+                tsl::hlp::viAddToLayerStack(&layer, ViLayerStack_Default);
+                tsl::hlp::viAddToLayerStack(&layer, ViLayerStack_Lcd);
+                viSetLayerSize(&layer, 1920, 1080);
+                viSetLayerPosition(&layer, 0, 0);
+                if (R_FAILED(nwindowCreateFromLayer(&window, &layer))) return;
+                made = 2;
+                if (R_FAILED(framebufferCreate(&fb, &window, 32, 32, PIXEL_FORMAT_RGBA_4444, 2))) return;
+                made = 3;
+                for (int i = 0; i < 2; i++) {   // both buffers
+                    u32 stride = 0;
+                    u16 *px = static_cast<u16*>(framebufferBegin(&fb, &stride));
+                    for (u32 k = 0; k < fb.fb_size / 2; k++) px[k] = 0x9000;     // black, 60 %
+                    framebufferEnd(&fb);
+                }
+            }
+
             // NXRec: show or hide the layer in the game recorder's picture
             static bool setInRecording(bool on) {
                 const struct {

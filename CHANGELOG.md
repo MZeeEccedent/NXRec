@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+- Gallery: cut a part of a video and save it as a new one (no re-encoding, within 1 s)
+- Gallery: send up to 10 videos with one QR code; faster transfer settings
+- Gallery: lock videos, storage info, 0.5x / 2x playback, save a photo from a video
+- HUD: move, resize and restyle the capsule on a darkened screen
+- HUD: optional vibration and fading capsule; choose how much SD space to keep free
+
 ## 0.5.0
 - New download page on the phone: thumbnail, video preview, date, length and size
 - Gallery: text and numbers are centered in buttons, labels and the player

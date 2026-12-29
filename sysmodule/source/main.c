@@ -15,7 +15,6 @@
 #include "mkv_muxer.h"
 
 #define SPLIT_BYTES    3900000000ULL   // stay below the FAT32 4 GB limit
-#define MIN_FREE_MB    1024ULL
 #define IDLE_STOP_MS   120000ULL
 #define DISK_RING_SIZE (1024 * 1024)
 
@@ -75,6 +74,7 @@ static bool       g_fail;       // write error, stop from the main loop
 static uint64_t   g_base_us, g_last_us, g_off_ms, g_last_frame_ms;
 static uint32_t   g_limit_s;    // 0 = no limit
 static uint32_t   g_split_s;    // 0 = only the FAT32 split
+static uint32_t   g_min_free_mb = 1024;   // stop (or refuse to start) below this
 static uint64_t   g_start_ms;   // first recorded frame
 static bool       g_paused;     // frames are read but not written
 static bool       g_need_idr;   // just resumed: wait for a keyframe
@@ -247,6 +247,38 @@ static uint64_t sd_free_mb(void) {
     struct statvfs st;
     if (statvfs("sdmc:/", &st) != 0) return 999999ULL;
     return (uint64_t)st.f_bavail * st.f_frsize / (1024 * 1024);
+}
+
+static unsigned read_setting(const char *path, unsigned fallback) {
+    unsigned v = fallback;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fscanf(f, "%u", &v) != 1) v = fallback;
+        fclose(f);
+    }
+    return v;
+}
+
+// Short pulses on whatever controller is in use; vibe.txt holds 0 (off) to 3 (strong).
+static void buzz(int pulses) {
+    static const float AMP[] = { 0.0f, 0.2f, 0.45f, 0.85f };
+    const unsigned level = read_setting("sdmc:/config/nxrec/vibe.txt", 0);
+    if (!g_hid_ok || level < 1 || level > 3) return;
+    HidNpadIdType id = HidNpadIdType_Handheld;
+    u32 styles = hidGetNpadStyleSet(id);
+    if (!styles) { id = HidNpadIdType_No1; styles = hidGetNpadStyleSet(id); }
+    if (!styles) return;
+    const u32 style = styles & (~styles + 1);       // one of the connected styles
+    const s32 count = style == HidNpadStyleTag_NpadJoyLeft || style == HidNpadStyleTag_NpadJoyRight ? 1 : 2;
+    HidVibrationDeviceHandle h[2];
+    if (R_FAILED(hidInitializeVibrationDevices(h, count, id, (HidNpadStyleTag)style))) return;
+    HidVibrationValue on = { AMP[level], 160.0f, AMP[level], 320.0f }, off = { 0.0f, 160.0f, 0.0f, 320.0f };
+    for (int p = 0; p < pulses; p++) {
+        for (s32 i = 0; i < count; i++) hidSendVibrationValue(h[i], &on);
+        svcSleepThread(110000000ULL);
+        for (s32 i = 0; i < count; i++) hidSendVibrationValue(h[i], &off);
+        if (p + 1 < pulses) svcSleepThread(90000000ULL);
+    }
 }
 
 static uint64_t recorded_ms(uint64_t t) {
@@ -446,7 +478,9 @@ static void audio_thread(void *arg) {
 
 static void start_recording(void) {
     load_title();
-    if (sd_free_mb() < MIN_FREE_MB || R_FAILED(studio_grcd_open(&g_grcd))) {
+    g_min_free_mb = read_setting("sdmc:/config/nxrec/minfree.txt", 1024);
+    if (g_min_free_mb < 512 || g_min_free_mb > 4096) g_min_free_mb = 1024;
+    if (sd_free_mb() < g_min_free_mb || R_FAILED(studio_grcd_open(&g_grcd))) {
         if (g_hidsys_ok) studio_led_set(STUDIO_LED_ERROR, true);
         return;
     }
@@ -469,6 +503,7 @@ static void start_recording(void) {
     g_last_frame_ms = now_ms();
     __atomic_store_n(&g_want, true, __ATOMIC_RELEASE);
     if (g_hidsys_ok) studio_led_set(STUDIO_LED_WAITING, true);
+    buzz(1);
 }
 
 static void stop_recording(void) {
@@ -478,9 +513,11 @@ static void stop_recording(void) {
     if (g_mkv.is_open) mkv_close(&g_mkv);
     mutexUnlock(&g_mkv_mutex);
     if (g_hidsys_ok) studio_led_set(STUDIO_LED_SAVED, true);
+    buzz(2);
 }
 
 static void set_pause(bool pause) {
+    bool changed = false;
     mutexLock(&g_mkv_mutex);
     if (g_want && g_mkv.is_open && g_start_ms && pause != g_paused) {
         uint64_t t = now_ms();
@@ -492,8 +529,10 @@ static void set_pause(bool pause) {
             g_last_frame_ms = t;
         }
         g_paused = pause;
+        changed = true;
     }
     mutexUnlock(&g_mkv_mutex);
+    if (changed) buzz(1);
 }
 
 // Requests from the overlay
@@ -508,6 +547,7 @@ static void check_command(void) {
     else if (strcmp(cmd, "STOP") == 0 && g_want) stop_recording();
     else if (strcmp(cmd, "PAUSE") == 0) set_pause(true);
     else if (strcmp(cmd, "RESUME") == 0) set_pause(false);
+    else if (strcmp(cmd, "BUZZ") == 0) buzz(1);
 }
 
 int main(void) {
@@ -567,7 +607,7 @@ int main(void) {
             if (g_fail || (g_mkv.is_open && t > g_last_frame_ms + IDLE_STOP_MS)) stop_recording();
             else if (t - last_check >= 10000) {
                 last_check = t;
-                if (sd_free_mb() < MIN_FREE_MB) stop_recording();
+                if (sd_free_mb() < g_min_free_mb) stop_recording();
             }
         }
         int state = (g_want && g_mkv.is_open) ? (g_paused ? 2 : 1) : 0;

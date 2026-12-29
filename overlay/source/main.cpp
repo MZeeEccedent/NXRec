@@ -1,4 +1,4 @@
-// NXRec HUD v0.5.0 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.6.0 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -13,6 +13,7 @@
 #include "../../common/sysset.h"
 #include "../../common/lang.h"
 #include "../../common/names.h"
+#include "../../common/locks.h"
 
 namespace {
 constexpr s32 FB_W = 448, FB_H = 720;               // same size as other Tesla panels
@@ -32,7 +33,10 @@ constexpr int SPLIT_COUNT = 7;
 const char *SPLIT_NAMES[2][SPLIT_COUNT] = {
     { "Mati", "30 detik", "1 menit", "5 menit", "10 menit", "15 menit", "30 menit" },
     { "Off", "30 sec", "1 min", "5 min", "10 min", "15 min", "30 min" } };
-const char *POS_NAMES[2][5] = { { "Atas", "Bawah", "Kiri", "Kanan", "Geser" }, { "Top", "Bottom", "Left", "Right", "Custom" } };
+const char *POS_NAMES[2][5] = { { "Atas", "Bawah", "Kiri", "Kanan", "Atur sendiri" }, { "Top", "Bottom", "Left", "Right", "Custom" } };
+const char *VIBE_NAMES[2][4] = { { "Mati", "Lemah", "Sedang", "Kuat" }, { "Off", "Weak", "Medium", "Strong" } };
+const u32   MIN_FREE[] = { 512, 1024, 2048 };          // MB kept free on the SD card
+const char *FREE_NAMES[] = { "500 MB", "1 GB", "2 GB" };
 const char *THEME_NAMES[2][4] = { { "Ikuti Ultrahand", "Gelap", "Hitam OLED", "Terang" },
                                   { "Follow Ultrahand", "Dark", "OLED black", "Light" } };
 enum { SHAPE_PILL, SHAPE_BOX, SHAPE_TIME };
@@ -48,13 +52,14 @@ constexpr int KEY_COUNT = sizeof(KEY_ORDER) / sizeof(KEY_ORDER[0]);
 const int KEY_PAIRS[][2] = { { 0, 1 }, { 5, 15 }, { 4, 3 }, { 9, 8 }, { 7, 6 }, { 10, 11 }, { 13, 12 },
                              { 2, 16 }, { 17, 18 }, { 21, 19 }, { 22, 20 }, { 26, 27 }, { 28, 29 }, { 30, 31 } };
 
-enum { PAGE_MAIN, PAGE_MORE, PAGE_PICK, PAGE_LIST, PAGE_VIDEO };
+enum { PAGE_MAIN, PAGE_MORE, PAGE_PICK, PAGE_LIST, PAGE_VIDEO, PAGE_EXTRA };
 enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_LIMIT, ROW_SPLIT, ROW_RECKEY, ROW_PAUSEKEY, ROW_MORE, ROW_QUIT, MAIN_ROWS };
-enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_LANG, SET_VIDEO, SET_ROWS };
+enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_EXTRA, SET_VIDEO, SET_LANG, SET_ROWS };
+enum { EX_FADE, EX_VIBE, EX_FREE, EX_ROWS };
 enum { VID_FPS, VID_RATE, VID_ROWS };
-enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS, PK_LANG };
+enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS, PK_LANG, PK_VIBE, PK_FREE };
 
-struct Item { char name[NX_NAME_MAX]; u64 size; u32 seconds; };
+struct Item { char name[NX_NAME_MAX]; u64 size; u32 seconds; bool locked; };
 Item g_items[LIST_MAX];
 int  g_count = 0, g_sel = 0, g_top = 0;
 s32  g_capW = 260, g_placedW = 260;
@@ -71,6 +76,12 @@ int  g_limit = 7, g_split = 0, g_pos = 0, g_size = 5, g_rec = NX_REC_DEFAULT, g_
 int  g_theme = 0, g_shape = SHAPE_PILL, g_vis = 0;   // g_vis: capsule shows in recordings
 int  g_menuLevel = 7, g_capLevel = 6;                // background strength, 1..10
 bool g_inRec = false;
+int  g_fade = 0, g_vibe = 0, g_minFree = 1;          // fade while recording, vibration level, MIN_FREE index
+u32  g_blink = 0;                                    // frames drawn
+u32  g_touched = 0;                                  // frame of the last thing the user did
+bool g_edit = false;                                 // placing the capsule on a darkened screen
+struct Saved { s32 x, y; int pos, size, shape, level; } g_before;
+constexpr s32 HINT_W = 340, HINT_H = 172;
 u64  g_ultraCombo = 0;                               // the Ultrahand key combo, to warn about clashes
 int  g_starting = 0;                                 // frames left to show 00:00 while the recorder starts
 s32  g_x = 0, g_y = 0;                               // capsule position, 1280x720 screen
@@ -238,6 +249,7 @@ void scanFiles() {
             struct stat st;
             g_items[i].size = stat(path, &st) == 0 ? st.st_size : 0;
             g_items[i].seconds = mkvSeconds(path);
+            g_items[i].locked = nx_locked(nx_base(g_items[i].name));
         }
     });
     g_sel = std::max(0, std::min(g_sel, g_count - 1));
@@ -245,7 +257,7 @@ void scanFiles() {
 }
 
 void deleteSelected() {
-    if (g_sel < 0 || g_sel >= g_count) return;
+    if (g_sel < 0 || g_sel >= g_count || g_items[g_sel].locked) return;
     refresh();                                       // never delete the file being written
     if (strcmp(nx_base(g_items[g_sel].name), g_current) == 0) return;
     char path[256];
@@ -362,6 +374,7 @@ float scale() { return std::min(SCALES[g_size], 1.0f); }             // of the l
 float zoom()  { return std::max(SCALES[g_size], 1.0f); }             // of the drawing
 s32 zoomed(float v) { return (s32)(v * zoom() + 0.5f); }
 s32 capH() { return zoomed(g_shape == SHAPE_TIME ? 52 : 72); }       // its width follows the text
+bool sdFull() { return g_freeBytes >= 0 && g_freeBytes < ((s64)MIN_FREE[g_minFree] << 20); }
 
 void preset() {
     s32 w = g_capW * scale(), h = capH() * scale();
@@ -372,7 +385,7 @@ void preset() {
 }
 
 void applyVisibility() {
-    bool want = g_vis && !g_menu;
+    bool want = g_vis && !g_menu && !g_edit;
     if (want != g_inRec && tsl::gfx::Renderer::setInRecording(want)) g_inRec = want;
 }
 
@@ -397,6 +410,8 @@ void place() {
     g_y = std::max<s32>(0, std::min<s32>(g_y, 720 - capH() * s));
     s32 lx = std::max<s32>(0, std::min<s32>(g_x, 1280 - FB_W * s));
     s32 ly = std::max<s32>(0, std::min<s32>(g_y, 720 - FB_H * s));
+    if (g_edit && g_y + capH() * s / 2 > 360)          // room for the instructions above the capsule
+        ly = std::max<s32>(0, std::min<s32>(g_y - (HINT_H + 12) * s, 720 - FB_H * s));
     g_placedW = g_capW;
     g_offX = std::min<s32>((g_x - lx) / s, FB_W - g_capW);
     g_offY = std::min<s32>((g_y - ly) / s, FB_H - capH() - 34);   // room for the SD warning
@@ -443,6 +458,10 @@ void loadSettings() {
             for (int i = 0; i < SPLIT_COUNT; i++) if (SPLITS[i] == v) g_split = i;
         if (number("sdmc:/config/nxrec/lang.txt", v))       g_lang = v == 1;
         if (number("sdmc:/config/nxrec/record_vis.txt", v)) g_vis = v != 0;
+        if (number("sdmc:/config/nxrec/fade.txt", v))       g_fade = v != 0;
+        if (number("sdmc:/config/nxrec/vibe.txt", v) && v < 4) g_vibe = v;
+        if (number("sdmc:/config/nxrec/minfree.txt", v))
+            for (int i = 0; i < 3; i++) if (MIN_FREE[i] == v) g_minFree = i;
         if (number("sdmc:/config/nxrec/theme.txt", v) && v < 4) g_theme = v;
         if (number("sdmc:/config/nxrec/shape.txt", v) && v < 3) g_shape = v;
         if (FILE *f = fopen("sdmc:/config/nxrec/levels.txt", "r")) {
@@ -468,7 +487,38 @@ bool docked() {
     return R_SUCCEEDED(apmGetPerformanceMode(&mode)) && mode == ApmPerformanceMode_Boost;
 }
 
+// Placing the capsule: the game gets no input, and nothing is kept until A.
+void endEdit(bool keep) {
+    if (!g_edit) return;
+    g_edit = false;
+    tsl::gfx::Renderer::dim(false);
+    if (keep) {
+        savePosition();
+        writeNumber("sdmc:/config/nxrec/shape.txt", g_shape);
+        writePair("sdmc:/config/nxrec/levels.txt", g_menuLevel, g_capLevel);
+    } else {
+        g_x = g_before.x; g_y = g_before.y; g_pos = g_before.pos;
+        g_size = g_before.size; g_shape = g_before.shape; g_capLevel = g_before.level;
+        preset();
+    }
+    g_touched = g_blink;
+    tsl::hlp::requestForeground(false);
+    place();
+}
+
+void startEdit() {
+    g_before = { g_x, g_y, g_pos, g_size, g_shape, g_capLevel };
+    g_edit = true;
+    g_menu = false;
+    g_page = PAGE_MAIN;
+    tsl::gfx::Renderer::dim(true);
+    tsl::hlp::requestForeground(true);
+    place();
+}
+
 void openMenu(bool open) {
+    endEdit(false);
+    g_touched = g_blink;
     g_menu = open;
     g_page = PAGE_MAIN;
     g_confirm = false;
@@ -556,7 +606,6 @@ void ring(tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32 h, s32 rad, tsl::Color
 }
 
 u32 g_tick = 0;                                      // for the pulsing cursor
-u32 g_blink = 0;
 
 tsl::Color glow() {
     int phase = g_tick / 6 % 16;
@@ -588,7 +637,7 @@ void toggle(tsl::gfx::Renderer *r, s32 x, s32 y, bool on) {
     roundRect(r, x + (on ? 31 : 3), y + 3, 22, 22, 11, WHITE);
 }
 
-int rowCount() { return g_page == PAGE_MORE ? (int)SET_ROWS : g_page == PAGE_VIDEO ? (int)VID_ROWS : (int)MAIN_ROWS; }
+int rowCount() { return g_page == PAGE_EXTRA ? (int)EX_ROWS : g_page == PAGE_MORE ? (int)SET_ROWS : g_page == PAGE_VIDEO ? (int)VID_ROWS : (int)MAIN_ROWS; }
 
 struct Rect { s32 x, y, w, h; };
 
@@ -597,10 +646,11 @@ bool isSlider(int row) { return g_page == PAGE_MORE && (row == SET_SIZE || row =
 // Where each item of the two menu pages is, for drawing and touch.
 Rect rowRect(int i) {
     if (g_page == PAGE_MORE) {
-        if (i < SET_SIZE) return { CARD_X, 96 + i * 54, CARD_W, 54 };
-        if (i < SET_VIS)  return { CARD_X, 258 + (i - SET_SIZE) * 70, CARD_W, 70 };
-        return { CARD_X, 468 + (i - SET_VIS) * 54, CARD_W, 54 };
+        if (i < SET_SIZE) return { CARD_X, 96 + i * 50, CARD_W, 50 };
+        if (i < SET_VIS)  return { CARD_X, 246 + (i - SET_SIZE) * 66, CARD_W, 66 };
+        return { CARD_X, 444 + (i - SET_VIS) * 50, CARD_W, 50 };
     }
+    if (g_page == PAGE_EXTRA) return { CARD_X, 96 + i * 62, CARD_W, 62 };
     if (g_page == PAGE_VIDEO) return { CARD_X, 96 + i * 62, CARD_W, 62 };
     if (i == ROW_RECORD) return { CARD_X, 96, CARD_W, 80 };
     if (i <= ROW_CAPSULE) return { CARD_X + (i - ROW_PAUSE) * 142, 188, 132, 60 };
@@ -623,8 +673,15 @@ const char *rowName(int i, const char **value) {
             case SET_CALPHA: return TR("Kepekatan kapsul", "Capsule opacity");
             case SET_VIS:    return TR("Kapsul di rekaman", "Capsule in video");
             case SET_VIDEO:  *value = ">"; return "Video";
+            case SET_EXTRA:  *value = ">"; return TR("Tambahan", "Extras");
             default:         *value = g_lang ? "English" : "Indonesia"; return TR("Bahasa", "Language");
         }
+    }
+    if (g_page == PAGE_EXTRA) {
+        if (i == EX_FADE) return TR("Kapsul memudar", "Fade capsule");
+        if (i == EX_VIBE) { *value = VIBE_NAMES[g_lang][g_vibe]; return TR("Getar", "Vibration"); }
+        *value = FREE_NAMES[g_minFree];
+        return TR("Stop jika sisa SD", "Stop when SD has");
     }
     if (g_page == PAGE_VIDEO) {
         if (i == VID_FPS) { *value = g_fps60 ? "60 fps" : "30 fps"; return "Frame rate"; }
@@ -654,6 +711,8 @@ int pickCount() {
         case PK_SHAPE: return 3;
         case PK_POS:   return 5;
         case PK_LANG:  return 2;
+        case PK_VIBE:  return 4;
+        case PK_FREE:  return 3;
         default:       return KEY_COUNT;
     }
 }
@@ -666,6 +725,8 @@ int pickCurrent() {
         case PK_SHAPE: return g_shape;
         case PK_POS:   return g_pos;
         case PK_LANG:  return g_lang;
+        case PK_VIBE:  return g_vibe;
+        case PK_FREE:  return g_minFree;
         default:
             for (int i = 0; i < KEY_COUNT; i++)
                 if (KEY_ORDER[i] == (g_pick == PK_RECKEY ? g_rec : g_pauseKey)) return i;
@@ -681,6 +742,8 @@ const char *pickName(int i) {
         case PK_SHAPE: return SHAPE_NAMES[g_lang][i];
         case PK_POS:   return POS_NAMES[g_lang][i];
         case PK_LANG:  return i ? "English" : "Indonesia";
+        case PK_VIBE:  return VIBE_NAMES[g_lang][i];
+        case PK_FREE:  return FREE_NAMES[i];
         default:       return TR(NX_KEY_LIST[KEY_ORDER[i]].id, NX_KEY_LIST[KEY_ORDER[i]].en);
     }
 }
@@ -705,6 +768,8 @@ const char *pickTitle() {
         case PK_THEME:    return TR("Tema", "Theme");
         case PK_SHAPE:    return TR("Bentuk kapsul", "Capsule shape");
         case PK_LANG:     return TR("Bahasa", "Language");
+        case PK_VIBE:     return TR("Getar", "Vibration");
+        case PK_FREE:     return TR("Batas sisa SD", "SD space kept free");
         default:          return TR("Posisi kapsul", "Capsule position");
     }
 }
@@ -738,7 +803,11 @@ void applyPick() {
         case PK_SPLIT: g_split = i; writeNumber("sdmc:/config/nxrec/split.txt", SPLITS[i]); break;
         case PK_THEME: g_theme = i; writeNumber("sdmc:/config/nxrec/theme.txt", i); loadTheme(); break;
         case PK_SHAPE: g_shape = i; writeNumber("sdmc:/config/nxrec/shape.txt", i); preset(); break;
-        case PK_POS:   g_pos = i; preset(); savePosition(); break;
+        case PK_POS:
+            if (i == 4) { startEdit(); return; }       // place it by hand
+            g_pos = i; preset(); savePosition(); break;
+        case PK_VIBE:  g_vibe = i; writeNumber("sdmc:/config/nxrec/vibe.txt", i); break;
+        case PK_FREE:  g_minFree = i; writeNumber("sdmc:/config/nxrec/minfree.txt", MIN_FREE[i]); break;
         case PK_LANG:  g_lang = i; writeNumber("sdmc:/config/nxrec/lang.txt", g_lang); break;
         case PK_RECKEY: {
             const int old = g_rec, key = KEY_ORDER[i];
@@ -808,19 +877,20 @@ void drawVideoNotes(tsl::gfx::Renderer *r) {
 void drawMenu(tsl::gfx::Renderer *r) {
     char line[48];
     const bool more = g_page == PAGE_MORE;
-    const bool video = g_page == PAGE_VIDEO;
-    r->drawString(video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.5.0  -  MZee", false, 22, 80, 18, g_th.sub);
-    if (!more && !video && g_freeBytes >= 0) {
-        bool full = g_freeBytes < (1LL << 30);
+    const bool video = g_page == PAGE_VIDEO, extra = g_page == PAGE_EXTRA, root = !more && !video && !extra;
+    r->drawString(extra ? TR("Tambahan", "Extras") : video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
+    r->drawString("v0.6.0  -  MZee", false, 22, 80, 18, g_th.sub);
+    if (root && g_freeBytes >= 0) {
+        bool full = sdFull();
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
         else      snprintf(line, sizeof(line), "SD %.1f GB", g_freeBytes / 1073741824.0);
         textRight(r, line, FB_W - 24, 50, 20, full ? WARN : g_th.sub);
     }
     // the shared cards behind the rows
     const tsl::Color panel = panelColor(), face = cardColor();
-    if (video)     card(r, CARD_X, 96, CARD_W, VID_ROWS * 62, 16, face, panel);
-    else if (more) card(r, CARD_X, 96, CARD_W, 3 * 54 + 3 * 70 + 3 * 54, 16, face, panel);
+    if (video)      card(r, CARD_X, 96, CARD_W, VID_ROWS * 62, 16, face, panel);
+    else if (extra) card(r, CARD_X, 96, CARD_W, EX_ROWS * 62, 16, face, panel);
+    else if (more)  card(r, CARD_X, 96, CARD_W, 3 * 50 + 3 * 66 + 4 * 50, 16, face, panel);
     else      card(r, CARD_X, 260, CARD_W, 5 * 56, 16, face, panel);
 
     for (int i = 0; i < rowCount(); i++) {
@@ -828,39 +898,45 @@ void drawMenu(tsl::gfx::Renderer *r) {
         const char *value;
         const char *name = rowName(i, &value);
         bool selected = i == g_row;
-        if (!more && !video && i == ROW_RECORD) {
+        if (root && i == ROW_RECORD) {
             card(r, b.x, b.y, b.w, b.h, 22, RED, panel);
             s32 w = textWidth(r, name, 28);
             s32 sx = b.x + (b.w - w - 40) / 2;
             if (g_recording) roundRect(r, sx + 2, b.y + 30, 20, 20, 4, WHITE);
             else             roundRect(r, sx, b.y + 28, 24, 24, 12, WHITE);
             r->drawString(name, false, sx + 40, b.y + 50, 28, WHITE);
-        } else if (!more && !video && (i <= ROW_CAPSULE || i == ROW_QUIT)) {
+        } else if (root && (i <= ROW_CAPSULE || i == ROW_QUIT)) {
             card(r, b.x, b.y, b.w, b.h, 16, face, panel);
             centerText(r, name, b.x + b.w / 2, b.y + b.h / 2 + 8, 23, i == ROW_PAUSE && !g_recording ? g_th.sub : g_th.text);
         } else {
-            if (i != (more || video ? 0 : (int)ROW_LIMIT)) r->drawRect(b.x + 16, b.y, b.w - 32, 1, g_th.line);
+            if (i != (root ? (int)ROW_LIMIT : 0)) r->drawRect(b.x + 16, b.y, b.w - 32, 1, g_th.line);
             if (isSlider(i)) {
-                const s32 left = b.x + 24, width = b.w - 48, top = b.y + 52;
+                const s32 left = b.x + 24, width = b.w - 48, top = b.y + 48;
                 const s32 at = width * (sliderValue(i) - 1) / (sliderMax(i) - 1);
-                r->drawString(name, false, b.x + 18, b.y + 30, 22, g_th.text);
+                r->drawString(name, false, b.x + 18, b.y + 28, 22, g_th.text);
                 snprintf(line, sizeof(line), "%d", sliderValue(i));
-                textRight(r, line, b.x + b.w - 18, b.y + 30, 22, g_th.value);
+                textRight(r, line, b.x + b.w - 18, b.y + 28, 22, g_th.value);
                 roundRect(r, left, top, width, 6, 3, g_th.line);
                 if (at > 6) roundRect(r, left, top, at, 6, 3, g_th.hl1);
                 roundRect(r, left + at - 12, top - 9, 24, 24, 12, g_th.hl1);
                 roundRect(r, left + at - 8, top - 5, 16, 16, 8, WHITE);
             } else {
                 r->drawString(name, false, b.x + 18, b.y + b.h / 2 + 8, 23, g_th.text);
-                if (more && i == SET_VIS)
-                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, g_vis);
+                if ((more && i == SET_VIS) || (extra && i == EX_FADE))
+                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, extra ? g_fade : g_vis);
                 else if (value)
                     textRight(r, value, b.x + b.w - 18, b.y + b.h / 2 + 8, 21, g_th.value);
             }
         }
-        if (selected) ring(r, b.x, b.y, b.w, b.h, i == ROW_RECORD && !more && !video ? 22 : 16, glow());
+        if (selected) ring(r, b.x, b.y, b.w, b.h, i == ROW_RECORD && root ? 22 : 16, glow());
     }
     if (video) drawVideoNotes(r);
+    if (extra) {
+        const char *const id[] = { "Memudar 3 detik setelah disentuh", "saat merekam. Timer tetap jelas.", "Getar: mulai, jeda, dan berhenti." };
+        const char *const en[] = { "Fades 3 seconds after a touch while", "recording. The timer stays clear.", "Vibration: start, pause and stop." };
+        for (int i = 0; i < 3; i++)
+            r->drawString(TR(id[i], en[i]), false, 26, 320 + i * 27, 20, g_th.sub);
+    }
     footer(r, "\uE0E1  Back", "\uE0E0  OK");
 }
 
@@ -886,6 +962,7 @@ void drawList(tsl::gfx::Renderer *r) {
         else                    r->drawRect(20, y + LIST_H - 1, FB_W - 40, 1, g_th.line);
         niceName(text, sizeof(text), it.name);
         r->drawString(text, false, 28, y + 30, 26, g_th.text);
+        if (it.locked) textRight(r, TR("terkunci", "locked"), FB_W - 30, y + 28, 18, WARN);
         if (strcmp(nx_base(it.name), g_current) == 0) {
             snprintf(line, sizeof(line), "%s", TR("sedang direkam", "recording now"));
         } else {
@@ -963,41 +1040,62 @@ public:
         const s32 round = z(box ? 10 : mini ? 16 : 36), button = z(box ? 10 : 30);
         const s32 middle = y + h / 2 + (s32)(px * 0.36f);        // baseline that centers the text
         const bool blinkOn = (g_blink / 30) % 2 == 0;
-        roundRect(r, x, y, g_capW, h, round, faded(g_th.bg, g_capLevel), true);
+        // While recording and left alone the capsule fades; the timer stays clear.
+        const bool dimmed = g_fade && !g_edit && g_recording && !g_paused && g_blink - g_touched > 180;
+        const auto soft = [dimmed](tsl::Color c) { if (dimmed) c.a = 4; return c; };
+        const tsl::Color timer = g_paused ? WARN : dimmed ? WHITE : g_th.text;
+        const auto time = [&](s32 tx) {
+            if (dimmed) r->drawString(line, false, tx + 2, middle + 2, px, { 0x0, 0x0, 0x0, 0xC });
+            r->drawString(line, false, tx, middle, px, timer);
+        };
+        roundRect(r, x, y, g_capW, h, round, faded(g_th.bg, dimmed ? 0 : g_capLevel), true);
         if (mini) {
-            if (!rec || g_paused || blinkOn) roundRect(r, x + z(16), y + z(19), z(14), z(14), z(7), g_paused ? WARN : RED);
-            if (!g_paused || blinkOn)
-                r->drawString(line, false, x + z(40), middle, px, g_paused ? WARN : g_th.text);
+            if (!rec || g_paused || blinkOn) roundRect(r, x + z(16), y + z(19), z(14), z(14), z(7), soft(g_paused ? WARN : RED));
+            if (!g_paused || blinkOn) time(x + z(40));
         } else if (rec) {
             const tsl::Color second = g_theme == 3 ? g_th.sub : g_th.card;
-            roundRect(r, x + z(6), y + z(6), z(60), z(60), button, RED);                 // stop
-            roundRect(r, x + z(25), y + z(25), z(22), z(22), z(5), WHITE);
-            roundRect(r, x + z(72), y + z(6), z(60), z(60), button, second);
+            roundRect(r, x + z(6), y + z(6), z(60), z(60), button, soft(RED));           // stop
+            roundRect(r, x + z(25), y + z(25), z(22), z(22), z(5), soft(WHITE));
+            roundRect(r, x + z(72), y + z(6), z(60), z(60), button, soft(second));
             if (g_paused) {                                                  // play triangle
                 for (s32 i = 0; i < z(24); i++) {
                     const s32 half = z(13) * (z(24) - i) / z(24);
-                    r->drawRect(x + z(93) + i, y + z(36) - half, 1, half * 2, WHITE);
+                    r->drawRect(x + z(93) + i, y + z(36) - half, 1, half * 2, soft(WHITE));
                 }
             } else {
-                roundRect(r, x + z(90), y + z(23), z(8), z(26), z(3), WHITE);
-                roundRect(r, x + z(106), y + z(23), z(8), z(26), z(3), WHITE);
+                roundRect(r, x + z(90), y + z(23), z(8), z(26), z(3), soft(WHITE));
+                roundRect(r, x + z(106), y + z(23), z(8), z(26), z(3), soft(WHITE));
             }
             if (g_paused || blinkOn)                                         // red light, steady while paused
-                roundRect(r, x + z(146), y + z(30), z(12), z(12), z(6), g_paused ? WARN : RED);
-            if (!g_paused || blinkOn)                                        // the timer blinks while paused
-                r->drawString(line, false, x + z(168), middle, px, g_paused ? WARN : g_th.text);
+                roundRect(r, x + z(146), y + z(30), z(12), z(12), z(6), soft(g_paused ? WARN : RED));
+            if (!g_paused || blinkOn) time(x + z(168));                      // blinks while paused
         } else {
             roundRect(r, x + z(6), y + z(6), z(60), z(60), button, WHITE);
             roundRect(r, x + z(14), y + z(14), z(44), z(44), z(box ? 7 : 22), RED);
             r->drawString(line, false, x + z(84), middle, px, g_th.text);
         }
-        if (g_freeBytes >= 0 && g_freeBytes < (1LL << 30)) {
+        if (g_edit) {
+            drawHint(r, x, y, h);
+        } else if (sdFull()) {
             const char *warn = TR("SD penuh, tidak bisa merekam", "SD full, cannot record");
             s32 w = textWidth(r, warn, 20);
             s32 wx = std::max<s32>(0, std::min<s32>(x + 8, FB_W - w - 12));
             roundRect(r, wx, y + h + 4, w + 12, 28, 8, { 0x0, 0x0, 0x0, 0xC }, true);
             r->drawString(warn, false, wx + 6, y + h + 25, 20, WARN);
         }
+    }
+    void drawHint(tsl::gfx::Renderer *r, s32 capX, s32 capY, s32 h) {
+        const bool above = g_y + capH() * scale() / 2 > 360;
+        const s32 x = std::max<s32>(0, std::min<s32>(capX + g_capW / 2 - HINT_W / 2, FB_W - HINT_W));
+        const s32 y = above ? capY - HINT_H - 10 : capY + h + 10;
+        roundRect(r, x, y, HINT_W, HINT_H, 16, { 0x1, 0x1, 0x2, 0xE }, true);
+        char size[48], level[48];
+        snprintf(size, sizeof(size), "\uE0E4 \uE0E5  %s %d", TR("Ukuran", "Size"), g_size + 1);
+        snprintf(level, sizeof(level), "\uE0E6 \uE0E7  %s %d", TR("Kepekatan", "Opacity"), g_capLevel);
+        const char *const text[] = { TR("Analog / sentuh: geser", "Stick / touch: move"), size, level,
+                                     TR("\uE0E3  Ganti bentuk", "\uE0E3  Change shape"),
+                                     TR("\uE0E0  Simpan     \uE0E1  Batal", "\uE0E0  Save     \uE0E1  Cancel") };
+        for (int i = 0; i < 5; i++) r->drawString(text[i], false, x + 16, y + 31 + i * 32, 21, WHITE);
     }
     void layout(u16, u16, u16, u16) override {}
 };
@@ -1007,6 +1105,12 @@ class HudGui : public tsl::Gui {
     bool m_down = false, m_ours = false, m_drag = false, m_combo = false;
     s32  m_startX = 0, m_startY = 0, m_lastX = 0, m_lastY = 0, m_baseX = 0, m_baseY = 0, m_baseTop = 0;
     int  m_slider = -1;                  // slider row being dragged
+
+    void choose() {
+        const bool vibe = g_pick == PK_VIBE;
+        applyPick();
+        if (vibe && g_vibe) send("BUZZ");
+    }
 
     void send(const char *cmd) {
         writeText("sdmc:/config/nxrec/cmd.txt", cmd);
@@ -1018,7 +1122,7 @@ class HudGui : public tsl::Gui {
             g_starting = 0;
         } else {
             send("START");
-            if (g_freeBytes < 0 || g_freeBytes >= (1LL << 30)) g_starting = 240;
+            if (!sdFull()) g_starting = 240;
         }
     }
     void pause() { if (g_recording) send(g_paused ? "RESUME" : "PAUSE"); }
@@ -1052,6 +1156,7 @@ class HudGui : public tsl::Gui {
         else if (g_page == PAGE_LIST) g_page = PAGE_MAIN;
         else if (g_page == PAGE_MORE) leaveMore();
         else if (g_page == PAGE_VIDEO) { g_page = PAGE_MORE; g_row = SET_VIDEO; }
+        else if (g_page == PAGE_EXTRA) { g_page = PAGE_MORE; g_row = SET_EXTRA; }
         else {
             tsl::setNextOverlay("sdmc:/switch/.overlays/ovlmenu.ovl");
             tsl::Overlay::get()->close();
@@ -1074,7 +1179,7 @@ class HudGui : public tsl::Gui {
     }
 
     void askDelete() {
-        if (g_count && strcmp(nx_base(g_items[g_sel].name), g_current)) g_confirm = true;
+        if (g_count && !g_items[g_sel].locked && strcmp(nx_base(g_items[g_sel].name), g_current)) g_confirm = true;
     }
 
     // A, or a tap on the row.
@@ -1084,7 +1189,13 @@ class HudGui : public tsl::Gui {
             else                setVideo(g_fps60, !g_highRate);
             return;
         }
+        if (g_page == PAGE_EXTRA) {
+            if (row == EX_FADE) { g_fade = !g_fade; writeNumber("sdmc:/config/nxrec/fade.txt", g_fade); }
+            else openPick(row == EX_VIBE ? PK_VIBE : PK_FREE);
+            return;
+        }
         if (g_page == PAGE_MORE) {
+            if (row == SET_EXTRA) { g_page = PAGE_EXTRA; g_row = 0; return; }
             if (row == SET_VIDEO) { g_page = PAGE_VIDEO; g_row = 0; g_videoFailed = false; return; }
             if (row == SET_THEME)      openPick(PK_THEME);
             else if (row == SET_SHAPE) openPick(PK_SHAPE);
@@ -1125,10 +1236,10 @@ class HudGui : public tsl::Gui {
         if (g_page == PAGE_PICK) {
             if (y >= FOOTER_Y) {
                 if (x < 190) back();
-                else         applyPick();
+                else         choose();
             } else if (y >= PICK_Y) {
                 int i = g_pickTop + (y - PICK_Y) / PICK_STEP;
-                if (i < pickCount() && i < g_pickTop + PICK_SHOWN) { g_pickSel = i; applyPick(); }
+                if (i < pickCount() && i < g_pickTop + PICK_SHOWN) { g_pickSel = i; choose(); }
             }
             return;
         }
@@ -1156,6 +1267,7 @@ class HudGui : public tsl::Gui {
                 m_drag = false;
                 m_slider = -1;
                 s32 rx = x - g_x, ry = y - g_y;
+                g_touched = g_blink;
                 m_ours = g_menu ? x < FB_W
                                 : (rx >= 0 && rx < g_capW * scale() && ry >= 0 && ry < capH() * scale());
                 m_startX = x; m_startY = y; m_baseX = g_x; m_baseY = g_y;
@@ -1192,17 +1304,39 @@ class HudGui : public tsl::Gui {
         } else if (m_drag) {
             if (!g_menu) {
                 g_pos = 4;                      // custom position
-                savePosition();
+                if (!g_edit) savePosition();
             }
         } else if (g_menu) {
             tapMenu(m_lastX, m_lastY);
-        } else {
+        } else if (!g_edit) {
             s32 x = (m_lastX - g_x) / (scale() * zoom());
             if (g_shape == SHAPE_TIME)               openMenu(true);
             else if (x < 70)                         command();
             else if (g_recording && x < 140)         pause();
             else                                     openMenu(true);
         }
+    }
+
+    float m_moveX = 0, m_moveY = 0;
+    void editInput(u64 down, u64 held, HidAnalogStickState a, HidAnalogStickState b) {
+        auto axis = [](s32 v) { return std::abs(v) < 4000 ? 0.0f : v / 32767.0f; };
+        float dx = (axis(a.x) + axis(b.x)) * 9, dy = -(axis(a.y) + axis(b.y)) * 9;
+        if (down & HidNpadButton_Left)  dx -= 2;
+        if (down & HidNpadButton_Right) dx += 2;
+        if (down & HidNpadButton_Up)    dy -= 2;
+        if (down & HidNpadButton_Down)  dy += 2;
+        m_moveX += dx; m_moveY += dy;
+        const s32 stepX = (s32)m_moveX, stepY = (s32)m_moveY;
+        m_moveX -= stepX; m_moveY -= stepY;
+        bool changed = false;
+        if (stepX || stepY) { g_x += stepX; g_y += stepY; g_pos = 4; changed = true; }
+        const int size = std::max(0, std::min<int>(g_size + !!(down & HidNpadButton_R) - !!(down & HidNpadButton_L), SIZE_LEVELS - 1));
+        if (size != g_size) { g_size = size; preset(); changed = true; }
+        g_capLevel = std::max(1, std::min<int>(g_capLevel + !!(down & HidNpadButton_ZR) - !!(down & HidNpadButton_ZL), ALPHA_LEVELS));
+        if (down & HidNpadButton_Y) { g_shape = (g_shape + 1) % 3; preset(); changed = true; }
+        if (changed) place();
+        if (down & HidNpadButton_A)      endEdit(true);
+        else if (down & HidNpadButton_B) endEdit(false);
     }
 
     void buttons(u64 down) {
@@ -1225,7 +1359,7 @@ class HudGui : public tsl::Gui {
             if (down & HidNpadButton_AnyDown)  pickSelect(g_pickSel + 1);
             if (down & HidNpadButton_AnyLeft)  pickSelect(g_pickSel - PICK_SHOWN);
             if (down & HidNpadButton_AnyRight) pickSelect(g_pickSel + PICK_SHOWN);
-            if (down & HidNpadButton_A)        applyPick();
+            if (down & HidNpadButton_A)        choose();
             else if (down & HidNpadButton_B)   back();
             return;
         }
@@ -1255,9 +1389,10 @@ public:
     }
     void update() override {
         if (m_frame % 60 == 0) {
-            if (!g_menu) tsl::hlp::requestForeground(false);   // give input back to the game
+            if (!g_menu && !g_edit) tsl::hlp::requestForeground(false);   // give input back to the game
             if (docked() != g_docked) {
                 g_docked = !g_docked;
+                endEdit(false);
                 loadPosition();
                 place();
             }
@@ -1272,9 +1407,14 @@ public:
         }
         touch();
     }
-    bool handleInput(u64 down, u64 held, const HidTouchState &, HidAnalogStickState, HidAnalogStickState) override {
+    bool handleInput(u64 down, u64 held, const HidTouchState &, HidAnalogStickState left, HidAnalogStickState right) override {
         const u64 quit = HidNpadButton_StickL | HidNpadButton_StickR;
-        if ((held & quit) == quit) tsl::Overlay::get()->close();
+        if ((held & quit) == quit) { endEdit(false); tsl::Overlay::get()->close(); }
+        if (g_edit) {
+            editInput(down, held, left, right);
+            m_combo = true;                  // the menu combo waits until edit mode is left
+            return true;
+        }
 
         const u64 menuCombo = HidNpadButton_L | HidNpadButton_R | HidNpadButton_Left;
         bool combo = (held & menuCombo) == menuCombo;
@@ -1295,6 +1435,7 @@ public:
         if (m_shown) openMenu(true);
         m_shown = true;
     }
+    void onHide() override { endEdit(false); }
     std::unique_ptr<tsl::Gui> loadInitialGui() override { return initially<HudGui>(); }
 private:
     bool m_shown = false;
