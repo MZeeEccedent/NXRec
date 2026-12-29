@@ -7,7 +7,8 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 ## Features
 
 **Recorder (sysmodule)**
-- 720p30 H.264 video with AAC game audio, saved as MKV
+- 720p H.264 video (30 fps, or experimental 60 fps) with AAC game audio, saved as MKV
+- Standard or high video bit rate
 - File names with game name, date, time and title ID
 - Timer limit from 30 seconds to 1 hour, or unlimited
 - File split from 30 seconds to 30 minutes, plus automatic split below the FAT32 4 GB limit
@@ -16,7 +17,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Recordings are sorted into month folders
 
 **HUD overlay (Tesla / Ultrahand)**
-- Movable capsule with touch start, stop and pause; three shapes and five sizes
+- Movable capsule with touch start, stop and pause; three shapes and ten sizes
 - Separate record and pause key combos, including hold-to-trigger choices
 - Choose whether the capsule appears in the video
 - Themes: follow Ultrahand, dark, OLED black or light
@@ -53,7 +54,8 @@ Recordings are saved to `videos/NXRec/YYYY-MM/`. Closing the overlay does not st
 Some key combos may clash with a game or another overlay; the menu notes this. Delete after sending cannot be undone, so check that your phone really saved the video before relying on it.
 
 ## Known limitations
-- Output is limited to the console's own recorder: 720p at 30 fps.
+- Output comes from the console's own recorder: 720p.
+- 60 fps and the high bit rate change the console's system settings (`atmosphere/config/system_settings.ini`), need a reboot and also affect Capture button clips. Heavy games may slow down. NXRec changes only its own three lines and keeps the original file in `config/nxrec/`. If the console does not start after a change, put that file back with a PC.
 - Ultrahand menus can appear in the video.
 - Some games block video capture and cannot be recorded.
 - Only one program can use the recorder service at a time, so do not run NXRec together with SwitchStudio, SysDVR or similar tools.
@@ -78,7 +80,7 @@ make
 The result is in `dist/`. GitHub Actions can also build it (see `.github/workflows`).
 
 ## Credits
-- [SwitchStudio](https://github.com/angekko/SwitchStudio) by angekko: the recording core NXRec is derived from
+- [SwitchStudio](https://github.com/angekko/SwitchStudio) by angekko: the recording core NXRec is derived from, and the names of the video settings
 - [libtesla](https://github.com/WerWolv/libtesla) by WerWolv
 - [vo-aacenc](https://github.com/mstorsjo/vo-aacenc) by VisualOn (Apache 2.0)
 - [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki (MIT)

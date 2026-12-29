@@ -76,7 +76,7 @@ static bool player_open(Player *p, const char *path) {
         if (t == AVMEDIA_TYPE_VIDEO && p->vi < 0) p->vi = i;
         if (t == AVMEDIA_TYPE_AUDIO && p->ai < 0) p->ai = i;
     }
-    if (p->vi >= 0) p->vdec = open_decoder(p->fmt->streams[p->vi], 3);
+    if (p->vi >= 0) p->vdec = open_decoder(p->fmt->streams[p->vi], 4);
     p->pkt = av_packet_alloc();
     p->frame = av_frame_alloc();
     p->aframe = av_frame_alloc();
@@ -208,6 +208,12 @@ static bool player_update(Player *p) {
         return false;
     }
     bool first = p->skip_ms >= 0 && p->frame_ms + 20 >= p->skip_ms && p->pos_ms < 0;
+    // Behind the sound (a heavy 60 fps file): skip pictures, at most three, to catch up.
+    for (int i = 0; i < 3 && !first && !p->paused && p->frame_ms < clock - 50; i++)
+        if (!decode_frame(p)) {                  // the picture is gone: try again next time
+            p->have_frame = false;
+            return false;
+        }
     if (!first && (p->paused || p->frame_ms > clock + 10)) return false;
     p->have_frame = false;
     p->pos_ms = p->frame_ms;

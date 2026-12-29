@@ -157,7 +157,7 @@ static bool disk_queue_write(void *ctx, const void *data, size_t len) {
         if (free_sp == 0) {
             mutexUnlock(&g_disk_mutex);
             eventFire(&g_disk_wake);
-            if (++retries > 400) return false; // > 800 ms SD freeze safety abort
+            if (++retries > 1000) return false; // > 2 s SD freeze safety abort
             svcSleepThread(2000000ULL);
             continue;
         }

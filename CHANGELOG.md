@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.9
+- New Video menu: 30 or 60 fps (experimental), standard or high bit rate; applies after a reboot
+- Capsule size now has ten levels, from smaller to larger than before
+- Idle capsule text is centered
+- Player title shows the game name, date and time
+- Larger video buffer and more patience with a slow SD card
+
 ## 0.4.8
 - Video file names now include the game name, date, time and title ID
 - Send to phone as MP4, converted on the fly (no extra copy on the SD card)

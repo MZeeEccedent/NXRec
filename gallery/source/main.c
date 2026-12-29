@@ -154,6 +154,17 @@ static void month_label(char *out, size_t n, uint64_t key) {
     else     snprintf(out, n, "%s", TR("Lainnya", "Other"));
 }
 
+// Title over the player and the send screens: the game, then date and time.
+static void video_title(char *out, size_t n, const char *name) {
+    NxName f;
+    char when[64];
+    nice_name(when, sizeof(when), name);
+    if (nx_parse_name(name, &f) && (f.game || f.title[0]))
+        snprintf(out, n, "%.80s  \u00B7  %s", f.title[0] ? f.title : game_label(f.game), when);
+    else
+        snprintf(out, n, "%s", when);
+}
+
 static void group_title(char *out, size_t n) {
     uint64_t key = g_group < g_group_count ? g_groups[g_group] : 0;
     if (g_view == VIEW_ALL)       snprintf(out, n, "%s", TR("Semua rekaman", "All recordings"));
@@ -431,7 +442,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.4.8 - MZee"), 31, TH.sub, "v0.4.8 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.4.9 - MZee"), 31, TH.sub, "v0.4.9 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
@@ -740,7 +751,7 @@ int main(void) {
     static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], qr_temp[qrcodegen_BUFFER_LEN_MAX];
     char url[96] = "";
     const char *message = NULL;
-    char title[96] = "";
+    char title[160] = "";
     int osd = 0, top_at_touch = 0, frames_since_check = 0, settings_row = -1, pick_top_at_touch = 0;
     scan();
     if (g_view != VIEW_ALL) open_picker();
@@ -1052,7 +1063,7 @@ int main(void) {
             } else if (!mp4_begin(&g_mp4, send_path)) {
                 message = TR("File tidak bisa dibuka", "Cannot open the file");
             } else {
-                nice_name(title, sizeof(title), g_items[g_sel].name);
+                video_title(title, sizeof(title), g_items[g_sel].name);
                 preparing = true;
                 message = NULL;
                 appletSetMediaPlaybackState(true);
@@ -1064,7 +1075,7 @@ int main(void) {
             item_path(path, sizeof(path), g_sel);
             if (player_open(&player, path)) {
                 if (!player.dur_ms) player.dur_ms = g_items[g_sel].size / 640;   // unfinished file: estimate
-                nice_name(title, sizeof(title), g_items[g_sel].name);
+                video_title(title, sizeof(title), g_items[g_sel].name);
                 playing = true;
                 osd = 240;
                 message = NULL;

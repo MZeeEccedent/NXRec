@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define GRCD_NOT_INITIALIZED 0x3E8D4
-#define GRCD_VIDEO_BUF_SIZE  0x54000 // 336 KB (matches SysDVR VbufSz - never drops complex IDR keyframes!)
+#define GRCD_VIDEO_BUF_SIZE  0x80000 // 512 KB: keyframes get bigger at 60 fps or the higher bit rate
 #define GRCD_AUDIO_BUF_SIZE  0x1000  // 4 KB (exact 1024 stereo frames @ 48 kHz = 21.33 ms, matches SysDVR AbufSz!)
 
 typedef struct {
