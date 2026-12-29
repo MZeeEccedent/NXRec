@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+- New download page on the phone: thumbnail, video preview, date, length and size
+- Gallery: text and numbers are centered in buttons, labels and the player
+- HUD: language is picked from a list
+
 ## 0.4.9
 - New Video menu: 30 or 60 fps (experimental), standard or high bit rate; applies after a reboot
 - Capsule size now has ten levels, from smaller to larger than before

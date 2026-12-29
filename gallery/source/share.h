@@ -11,13 +11,14 @@
 #include <unistd.h>
 #include <SDL.h>
 #include "mp4.h"
+#include "../../common/names.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
 #define SHARE_CHUNK (64 * 1024)
-#define SHARE_MAX_CLIENTS 4
+#define SHARE_MAX_CLIENTS 6               // the preview opens connections of its own
 
 #define SHARE_PARTS 32
 
@@ -31,6 +32,9 @@ static struct {
     int          port, english, parts;
     long long    part[SHARE_PARTS][2];   // byte ranges the phone is known to have
     SDL_mutex   *lock;
+    int          seconds;
+    uint8_t     *bmp;                    // the thumbnail, or NULL
+    size_t       bmp_len;
 } g_share;
 
 // Remembers [from, to) and sets "done" once the ranges cover the whole file.
@@ -89,23 +93,92 @@ static bool share_send(int fd, const char *data, size_t len) {
     return true;
 }
 
+static void share_stop(void);
+
+static void share_le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+
+// Call before share_start. The picture (YUV 4:2:0, or y = NULL) is kept as a BMP, which every browser shows.
+static void share_info(int seconds, const uint8_t *y, const uint8_t *u, const uint8_t *v, int w, int h) {
+    share_stop();                        // nobody may still be reading the old picture
+    g_share.seconds = seconds;
+    free(g_share.bmp);
+    g_share.bmp = NULL;
+    g_share.bmp_len = 0;
+    if (!y) return;
+    const size_t row = ((size_t)w * 3 + 3) & ~(size_t)3, len = 54 + row * h;
+    uint8_t *b = (uint8_t *)calloc(1, len);
+    if (!b) return;
+    b[0] = 'B'; b[1] = 'M';
+    share_le(b + 2, len);  share_le(b + 10, 54); share_le(b + 14, 40);
+    share_le(b + 18, w);   share_le(b + 22, h);
+    b[26] = 1; b[28] = 24; share_le(b + 34, row * h);
+    for (int j = 0; j < h; j++) {
+        uint8_t *out = b + 54 + row * (h - 1 - j);              // BMP rows go bottom up
+        for (int i = 0; i < w; i++) {
+            const int c = 298 * (y[j * w + i] - 16) + 128;
+            const int d = u[j / 2 * (w / 2) + i / 2] - 128, e = v[j / 2 * (w / 2) + i / 2] - 128;
+            const int bgr[3] = { (c + 541 * d) >> 8, (c - 55 * d - 136 * e) >> 8, (c + 459 * e) >> 8 };
+            for (int k = 0; k < 3; k++) *out++ = bgr[k] < 0 ? 0 : bgr[k] > 255 ? 255 : bgr[k];
+        }
+    }
+    g_share.bmp = b;
+    g_share.bmp_len = len;
+}
+
+static void share_html(char *out, size_t n, const char *in) {
+    size_t k = 0;
+    for (; *in && k + 7 < n; in++) {
+        const char *as = *in == '&' ? "&amp;" : *in == '<' ? "&lt;" : *in == '>' ? "&gt;" : *in == '\'' ? "&#39;" : NULL;
+        if (as) k += snprintf(out + k, n - k, "%s", as);
+        else out[k++] = *in;
+    }
+    out[k] = 0;
+}
+
 static void share_page(int fd, bool head) {
-    char body[1024], top[256];
-    int n = snprintf(body, sizeof(body),
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<title>NXRec</title><body style='font-family:sans-serif;background:#111;color:#eee;text-align:center;padding:40px 16px'>"
-        "<h2>NXRec</h2><p>%s</p><p>%.1f MB</p>"
-        "<a href='/%s/get' download style='display:inline-block;background:#e92d4e;color:#fff;padding:16px 36px;"
-        "border-radius:30px;text-decoration:none;font-size:20px'>%s</a></body>",
-        g_share.name, g_share.size / 1048576.0, g_share.token,
-        g_share.english ? "Download" : "Unduh");
-    int t = snprintf(top, sizeof(top), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                     "Content-Length: %d\r\nConnection: close\r\n\r\n", n);
+    static const char *const month[2][12] = {
+        { "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des" },
+        { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" } };
+    const int en = g_share.english ? 1 : 0;
+    char title[256], when[64] = "", length[32] = "", poster[64] = "", body[4096], top[256];
+    NxName f;
+    const int known = nx_parse_name(g_share.name, &f);
+    share_html(title, sizeof(title), known && f.title[0] ? f.title : en ? "NXRec video" : "Rekaman NXRec");
+    if (known) snprintf(when, sizeof(when), "%d %s %d &middot; %02d:%02d", f.day, month[en][f.month - 1], f.year, f.hour, f.min);
+    if (g_share.seconds > 0) snprintf(length, sizeof(length), "<b>%d:%02d</b>", g_share.seconds / 60, g_share.seconds % 60);
+    if (g_share.bmp) snprintf(poster, sizeof(poster), "poster='/%s/thumb.bmp'", g_share.token);
+    const int n = snprintf(body, sizeof(body),
+        "<!doctype html><html lang=%s><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>NXRec</title><style>"
+        "body{margin:0;font-family:system-ui,sans-serif;background:#0e0f14;color:#f2f2f5;display:flex;justify-content:center;padding:24px 14px}"
+        "main{width:100%%;max-width:440px}header{font-weight:700;letter-spacing:1px;margin:0 4px 14px}header i{color:#e92d4e;font-style:normal}"
+        ".card{background:#1a1c24;border-radius:22px;overflow:hidden;box-shadow:0 12px 40px #0008}"
+        "video{display:block;width:100%%;aspect-ratio:16/9;background:#000}.info{padding:18px}h1{font-size:19px;margin:0 0 6px}"
+        "p{margin:0;color:#9a9daa;font-size:14px}.chips{display:flex;gap:8px;margin:14px 0 18px}"
+        ".chips b{background:#262935;border-radius:20px;padding:6px 12px;font-size:13px;font-weight:500}"
+        ".go{display:block;text-align:center;background:#e92d4e;color:#fff;text-decoration:none;font-size:18px;font-weight:600;padding:16px;border-radius:16px}"
+        "small{display:block;text-align:center;color:#6e7180;margin-top:14px}</style>"
+        "<main><header><i>&#9679;</i> NXRec</header><div class=card>"
+        "<video controls playsinline preload=none controlslist=nodownload %s src='/%s/view'></video>"
+        "<div class=info><h1>%s</h1><p>%s</p><div class=chips>%s<b>%.1f MB</b><b>MP4</b></div>"
+        "<a class=go href='/%s/get' download>&#8595; %s</a></div></div><small>%s</small></main></html>",
+        en ? "en" : "id", poster, g_share.token, title, when, length, g_share.size / 1048576.0, g_share.token,
+        en ? "Download" : "Unduh",
+        en ? "Keep the send screen open on the Switch." : "Biarkan layar kirim di Switch tetap terbuka.");
+    const int t = snprintf(top, sizeof(top), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                           "Content-Length: %d\r\nConnection: close\r\n\r\n", n);
     if (share_send(fd, top, t) && !head) share_send(fd, body, n);
 }
 
+static void share_thumb(int fd, bool head) {
+    char top[256];
+    const int t = snprintf(top, sizeof(top), "HTTP/1.1 200 OK\r\nContent-Type: image/bmp\r\n"
+                           "Content-Length: %zu\r\nConnection: close\r\n\r\n", g_share.bmp_len);
+    if (share_send(fd, top, t) && !head) share_send(fd, (const char *)g_share.bmp, g_share.bmp_len);
+}
+
 // Sends the video, honouring "Range:" so a phone can resume.
-static void share_file(int fd, const char *request, bool head) {
+static void share_file(int fd, const char *request, bool head, bool preview) {
     long long from = 0, to = g_share.size - 1;
     bool partial = false;
     const char *range = strstr(request, "\r\nRange: bytes=");
@@ -132,7 +205,7 @@ static void share_file(int fd, const char *request, bool head) {
         return;
     }
     // a resume: the phone says it already has everything before "from"
-    if (partial && from > 0) {
+    if (!preview && partial && from > 0) {
         SDL_LockMutex(g_share.lock);
         const bool seen = from <= g_share.reached;
         SDL_UnlockMutex(g_share.lock);
@@ -148,9 +221,9 @@ static void share_file(int fd, const char *request, bool head) {
         for (char *p = plain; *p; p++) if ((unsigned char)*p >= 0x80 || *p == '"') *p = '_';
         char head_text[1024];
         int t = snprintf(head_text, sizeof(head_text), "HTTP/1.1 %s\r\nContent-Type: video/mp4\r\n"
-                         "Content-Disposition: attachment; filename=\"%s\"; filename*=UTF-8''%s\r\nAccept-Ranges: bytes\r\n"
+                         "Content-Disposition: %s; filename=\"%s\"; filename*=UTF-8''%s\r\nAccept-Ranges: bytes\r\n"
                          "Content-Length: %lld\r\nConnection: close\r\n",
-                         partial ? "206 Partial Content" : "200 OK", plain, wide, to - from + 1);
+                         partial ? "206 Partial Content" : "200 OK", preview ? "inline" : "attachment", plain, wide, to - from + 1);
         if (partial)
             t += snprintf(head_text + t, sizeof(head_text) - t, "Content-Range: bytes %lld-%lld/%lld\r\n", from, to, g_share.size);
         t += snprintf(head_text + t, sizeof(head_text) - t, "\r\n");
@@ -161,12 +234,13 @@ static void share_file(int fd, const char *request, bool head) {
                 size_t n = mp4_read(g_share.mp4, &reader, at, (uint8_t *)buf, left < SHARE_CHUNK ? (size_t)left : SHARE_CHUNK);
                 if (!n || !share_send(fd, buf, n)) break;
                 at += n;
+                if (preview) continue;
                 SDL_LockMutex(g_share.lock);
                 if (at > g_share.reached) g_share.reached = at;
                 SDL_UnlockMutex(g_share.lock);
                 SDL_AtomicAdd(&g_share.sent_kb, (int)(n / 1024));
             }
-            if (at > to) {                       // counts only once the phone closes normally
+            if (!preview && at > to) {           // counts only once the phone closes normally
                 shutdown(fd, SHUT_WR);
                 char rest[64];
                 ssize_t got = -1;
@@ -193,10 +267,14 @@ static int share_client(void *arg) {
     bool head = strncmp(req, "HEAD ", 5) == 0;
     if (head || strncmp(req, "GET ", 4) == 0) {
         const char *url = req + (head ? 5 : 4);
-        char page[32], file[32];
+        char page[32], file[32], view[32], thumb[40];
         snprintf(page, sizeof(page), "/%s ", g_share.token);
         snprintf(file, sizeof(file), "/%s/get ", g_share.token);
-        if (!strncmp(url, file, strlen(file)))      share_file(fd, req, head);
+        snprintf(view, sizeof(view), "/%s/view ", g_share.token);
+        snprintf(thumb, sizeof(thumb), "/%s/thumb.bmp ", g_share.token);
+        if (!strncmp(url, file, strlen(file)))      share_file(fd, req, head, false);
+        else if (!strncmp(url, view, strlen(view))) share_file(fd, req, head, true);
+        else if (g_share.bmp && !strncmp(url, thumb, strlen(thumb))) share_thumb(fd, head);
         else if (!strncmp(url, page, strlen(page))) share_page(fd, head);
         else {
             const char *no = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";

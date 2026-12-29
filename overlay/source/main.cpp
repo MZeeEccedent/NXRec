@@ -1,4 +1,4 @@
-// NXRec HUD v0.4.9 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.5.0 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -52,7 +52,7 @@ enum { PAGE_MAIN, PAGE_MORE, PAGE_PICK, PAGE_LIST, PAGE_VIDEO };
 enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_LIMIT, ROW_SPLIT, ROW_RECKEY, ROW_PAUSEKEY, ROW_MORE, ROW_QUIT, MAIN_ROWS };
 enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_LANG, SET_VIDEO, SET_ROWS };
 enum { VID_FPS, VID_RATE, VID_ROWS };
-enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS };
+enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS, PK_LANG };
 
 struct Item { char name[NX_NAME_MAX]; u64 size; u32 seconds; };
 Item g_items[LIST_MAX];
@@ -623,7 +623,7 @@ const char *rowName(int i, const char **value) {
             case SET_CALPHA: return TR("Kepekatan kapsul", "Capsule opacity");
             case SET_VIS:    return TR("Kapsul di rekaman", "Capsule in video");
             case SET_VIDEO:  *value = ">"; return "Video";
-            default:         return "English";
+            default:         *value = g_lang ? "English" : "Indonesia"; return TR("Bahasa", "Language");
         }
     }
     if (g_page == PAGE_VIDEO) {
@@ -653,6 +653,7 @@ int pickCount() {
         case PK_THEME: return 4;
         case PK_SHAPE: return 3;
         case PK_POS:   return 5;
+        case PK_LANG:  return 2;
         default:       return KEY_COUNT;
     }
 }
@@ -664,6 +665,7 @@ int pickCurrent() {
         case PK_THEME: return g_theme;
         case PK_SHAPE: return g_shape;
         case PK_POS:   return g_pos;
+        case PK_LANG:  return g_lang;
         default:
             for (int i = 0; i < KEY_COUNT; i++)
                 if (KEY_ORDER[i] == (g_pick == PK_RECKEY ? g_rec : g_pauseKey)) return i;
@@ -678,6 +680,7 @@ const char *pickName(int i) {
         case PK_THEME: return THEME_NAMES[g_lang][i];
         case PK_SHAPE: return SHAPE_NAMES[g_lang][i];
         case PK_POS:   return POS_NAMES[g_lang][i];
+        case PK_LANG:  return i ? "English" : "Indonesia";
         default:       return TR(NX_KEY_LIST[KEY_ORDER[i]].id, NX_KEY_LIST[KEY_ORDER[i]].en);
     }
 }
@@ -701,6 +704,7 @@ const char *pickTitle() {
         case PK_PAUSEKEY: return TR("Tombol jeda", "Pause keys");
         case PK_THEME:    return TR("Tema", "Theme");
         case PK_SHAPE:    return TR("Bentuk kapsul", "Capsule shape");
+        case PK_LANG:     return TR("Bahasa", "Language");
         default:          return TR("Posisi kapsul", "Capsule position");
     }
 }
@@ -735,6 +739,7 @@ void applyPick() {
         case PK_THEME: g_theme = i; writeNumber("sdmc:/config/nxrec/theme.txt", i); loadTheme(); break;
         case PK_SHAPE: g_shape = i; writeNumber("sdmc:/config/nxrec/shape.txt", i); preset(); break;
         case PK_POS:   g_pos = i; preset(); savePosition(); break;
+        case PK_LANG:  g_lang = i; writeNumber("sdmc:/config/nxrec/lang.txt", g_lang); break;
         case PK_RECKEY: {
             const int old = g_rec, key = KEY_ORDER[i];
             g_rec = key;
@@ -805,7 +810,7 @@ void drawMenu(tsl::gfx::Renderer *r) {
     const bool more = g_page == PAGE_MORE;
     const bool video = g_page == PAGE_VIDEO;
     r->drawString(video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.4.9  -  MZee", false, 22, 80, 18, g_th.sub);
+    r->drawString("v0.5.0  -  MZee", false, 22, 80, 18, g_th.sub);
     if (!more && !video && g_freeBytes >= 0) {
         bool full = g_freeBytes < (1LL << 30);
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
@@ -847,8 +852,8 @@ void drawMenu(tsl::gfx::Renderer *r) {
                 roundRect(r, left + at - 8, top - 5, 16, 16, 8, WHITE);
             } else {
                 r->drawString(name, false, b.x + 18, b.y + b.h / 2 + 8, 23, g_th.text);
-                if (more && (i == SET_VIS || i == SET_LANG))
-                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, i == SET_VIS ? g_vis : g_lang == 1);
+                if (more && i == SET_VIS)
+                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, g_vis);
                 else if (value)
                     textRight(r, value, b.x + b.w - 18, b.y + b.h / 2 + 8, 21, g_th.value);
             }
@@ -1088,10 +1093,7 @@ class HudGui : public tsl::Gui {
                 g_vis = !g_vis;
                 writeNumber("sdmc:/config/nxrec/record_vis.txt", g_vis);
                 applyVisibility();
-            } else if (row == SET_LANG) {
-                g_lang = !g_lang;
-                writeNumber("sdmc:/config/nxrec/lang.txt", g_lang);
-            }
+            } else if (row == SET_LANG) openPick(PK_LANG);
             return;
         }
         if (row == ROW_RECORD)        { command(); openMenu(false); }

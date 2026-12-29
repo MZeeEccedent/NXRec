@@ -30,7 +30,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Three grid sizes
 - Dark, light and OLED black themes with three accent colors
 - Clean player screen: show or hide the controls with a tap
-- Send a video to your phone as MP4 over Wi-Fi with a QR code, optionally deleting it after sending
+- Send a video to your phone as MP4 over Wi-Fi with a QR code, with a preview on the phone, optionally deleting it after sending
 
 ## Requirements
 - Nintendo Switch running Atmosphère (developed on firmware 23.0.1, Atmosphère 1.12.3)

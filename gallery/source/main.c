@@ -304,6 +304,16 @@ static void round_corners(int x, int y, int w, int h, int rad, SDL_Color bg) {
 
 static void center_text(TTF_Font *f, int cx, int y, SDL_Color c, const char *s) { text(f, cx - text_width(f, s) / 2, y, c, s); }
 
+// The line box of a font has uneven space above and below, so text is placed by the middle
+// of the letters themselves: "glyph" says which shape to measure.
+static int ink_middle(TTF_Font *f, uint16_t glyph) {
+    int minx, maxx, miny, maxy, advance;
+    if (TTF_GlyphMetrics(f, glyph, &minx, &maxx, &miny, &maxy, &advance)) return TTF_FontAscent(f) / 2;
+    return TTF_FontAscent(f) - (maxy + miny) / 2;
+}
+static void mid_text(TTF_Font *f, int x, int cy, SDL_Color c, const char *s) { text(f, x, cy - ink_middle(f, 'H'), c, s); }
+static void mid_center(TTF_Font *f, int cx, int cy, SDL_Color c, const char *s) { mid_text(f, cx - text_width(f, s) / 2, cy, c, s); }
+
 // Cuts long names on whole UTF-8 characters.
 static void fit_text(char *out, size_t n, const char *s, TTF_Font *f, int max) {
     char cut[96];
@@ -337,8 +347,9 @@ static int hint(int x, int y, SDL_Color c, const Hint *h, bool paint) {
     const char *icon = g_icon ? h->icon : h->key;
     int iw = text_width(f, icon), tw = text_width(g_small, h->label);
     if (paint) {
-        text(f, x, y, c, icon);
-        text(g_small, x + iw + 7, y + 1, c, h->label);
+        if (g_icon) text(f, x, y - ink_middle(f, 0xE0E0), c, icon);
+        else        mid_text(f, x, y, c, icon);
+        mid_text(g_small, x + iw + 7, y, c, h->label);
     }
     return iw + 7 + tw;
 }
@@ -356,13 +367,13 @@ static void draw_footer(const char *message, const Hint *hints, int count) {
     int x = 1248;
     for (int i = count - 1; i >= 0; i--) {
         x -= hint(0, 0, TH.text, &hints[i], false);
-        hint(x, FOOT_Y + 8, TH.text, &hints[i], true);
+        hint(x, FOOT_Y + 19, TH.text, &hints[i], true);
         g_foot[g_foot_count].x0 = x - 13;
         g_foot[g_foot_count].x1 = x + hint(0, 0, TH.text, &hints[i], false) + 13;
         g_foot[g_foot_count++].act = hints[i].act;
         x -= 28;
     }
-    if (message) text(g_small, 32, FOOT_Y + 9, ACCENT, message);
+    if (message) mid_text(g_small, 32, FOOT_Y + 19, ACCENT, message);
 }
 
 enum { SET_THEME, SET_ACCENT, SET_GRID, SET_SORT, SET_LANG, SET_AUTODEL, SET_ROWS };
@@ -426,7 +437,7 @@ static void draw_choices(void) {
     for (int i = 0; i < setting_count(g_choose); i++) {
         int y = top + 58 + i * VIEW_STEP;
         if (i == g_choice) rbox(LIST_X + 12, y, LIST_W - 24, VIEW_STEP - 6, 12, TH.field);
-        text(g_mid, LIST_X + 30, y + 9, TH.text, choice_name(g_choose, i));
+        mid_text(g_mid, LIST_X + 30, y + 23, TH.text, choice_name(g_choose, i));
         rbox(LIST_X + LIST_W - 56, y + 12, 22, 22, 11, TH.sub);
         rbox(LIST_X + LIST_W - 53, y + 15, 16, 16, 8, TH.card);
         if (i == *setting_value(g_choose)) rbox(LIST_X + LIST_W - 51, y + 17, 12, 12, 6, ACCENT);
@@ -442,7 +453,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.4.9 - MZee"), 31, TH.sub, "v0.4.9 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.5.0 - MZee"), 31, TH.sub, "v0.5.0 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
@@ -452,19 +463,19 @@ static void draw_settings(int row) {
         } else {
             fill(x + 24, y + SET_STEP - 2, PANEL_W - 48, 1, TH.field);
         }
-        text(g_mid, x + 30, y + 11, TH.text, setting_name(i));
+        mid_text(g_mid, x + 30, y + 26, TH.text, setting_name(i));
         if (i == SET_AUTODEL) {                                        // a switch
             rbox(x + PANEL_W - 84, y + 13, 52, 26, 13, g_autodel ? ACCENT : TH.sub);
             rbox(x + PANEL_W - 84 + (g_autodel ? 29 : 3), y + 16, 20, 20, 10, WHITE);
         } else {
             const char *value = choice_name(i, *setting_value(i));
-            text(g_mid, x + PANEL_W - 30 - text_width(g_mid, value), y + 11, ACCENT, value);
+            mid_text(g_mid, x + PANEL_W - 30 - text_width(g_mid, value), y + 26, ACCENT, value);
         }
     }
     const Hint back = HINT_BACK(TR("Kembali", "Back")), ok = HINT_OPEN("OK");
     fill(x + 18, FOOT_Y - 8, PANEL_W - 36, 1, TH.field);
-    hint(x + 30, FOOT_Y + 8, TH.text, &back, true);
-    hint(x + 190, FOOT_Y + 8, TH.text, &ok, true);
+    hint(x + 30, FOOT_Y + 19, TH.text, &back, true);
+    hint(x + 190, FOOT_Y + 19, TH.text, &ok, true);
 }
 
 static void draw_view_menu(void) {
@@ -474,7 +485,7 @@ static void draw_view_menu(void) {
     for (int i = 0; i < VIEW_MODES; i++) {
         int y = 64 + i * VIEW_STEP;
         if (i == g_menu_row) rbox(VIEW_X + 8, y, VIEW_W - 16, VIEW_STEP - 6, 12, ACCENT);
-        text(g_mid, VIEW_X + 24, y + 9, i == g_menu_row ? WHITE : TH.text, view_name(i));
+        mid_text(g_mid, VIEW_X + 24, y + 23, i == g_menu_row ? WHITE : TH.text, view_name(i));
         if (i == g_view) rbox(VIEW_X + VIEW_W - 38, y + 18, 10, 10, 5, i == g_menu_row ? WHITE : ACCENT);
     }
 }
@@ -486,9 +497,9 @@ static void draw_header(const char *title, int count) {
     snprintf(num, sizeof(num), "%d", count);
     text(g_small, 44 + text_width(g_big, line), 27, TH.sub, num);
     rbox(VIEW_X, 14, VIEW_W, 40, 20, TH.card);
-    text(g_small, VIEW_X + 16, 22, TH.sub, "R3");
-    text(g_mid, VIEW_X + 56, 19, TH.text, view_name(g_view));
-    text(g_small, VIEW_X + VIEW_W - 32, 22, ACCENT, "\u25BC");
+    mid_text(g_small, VIEW_X + 16, 34, TH.sub, "R3");
+    mid_text(g_mid, VIEW_X + 56, 34, TH.text, view_name(g_view));
+    text(g_small, VIEW_X + VIEW_W - 32, 34 - ink_middle(g_small, 0x25BC), ACCENT, "\u25BC");
 }
 
 // "By month" and "By game": a list first, then the recordings of the chosen entry.
@@ -539,10 +550,10 @@ static void draw_picker(const char *message, int settings_row) {
         else                     month_label(name, sizeof(name), key);
         rbox(32, y, 1216, PICK_STEP - 8, 14, on ? ACCENT : TH.card);
         fit_text(line, sizeof(line), name, g_mid, 700);
-        text(g_mid, 52, y + 14, on ? WHITE : TH.text, line);
+        mid_text(g_mid, 52, y + 28, on ? WHITE : TH.text, line);
         snprintf(line, sizeof(line), "%d %s", count, TR("rekaman", count == 1 ? "video" : "videos"));
-        text(g_small, 830, y + 17, on ? WHITE : TH.text, line);
-        text(g_small, 1040, y + 17, on ? WHITE : TH.sub, when);
+        mid_text(g_small, 830, y + 28, on ? WHITE : TH.text, line);
+        mid_text(g_small, 1040, y + 28, on ? WHITE : TH.sub, when);
     }
     const Hint hints[] = { HINT_OPEN(TR("Buka", "Open")), HINT_SETTINGS, HINT_EXIT };
     draw_footer(message, hints, 3);
@@ -574,17 +585,17 @@ static void draw_grid(bool confirm, const char *message, int settings_row) {
         round_corners(px, py, gr->pic_w, gr->pic_h, 12, on ? ACCENT : TH.bg);
         const SDL_Color shade = { 0, 0, 0, 190 };
         if (is_recording(it)) {
-            center_text(g_small, px + gr->pic_w / 2, py + gr->pic_h / 2 - 12, TH.text, TR("sedang direkam", "recording now"));
+            mid_center(g_small, px + gr->pic_w / 2, py + gr->pic_h / 2, TH.text, TR("sedang direkam", "recording now"));
         } else {
             char len[16] = "--:--";
             if (it->seconds) clock_text(len, sizeof(len), it->seconds);
             int w = text_width(g_small, len);
             rbox(px + gr->pic_w - w - 20, py + gr->pic_h - 31, w + 14, 26, 13, shade);
-            text(g_small, px + gr->pic_w - w - 13, py + gr->pic_h - 30, WHITE, len);
+            mid_text(g_small, px + gr->pic_w - w - 13, py + gr->pic_h - 18, WHITE, len);
             snprintf(line, sizeof(line), "%.0f MB", it->size / 1048576.0);
             w = text_width(g_small, line);
             rbox(px + 6, py + gr->pic_h - 31, w + 14, 26, 13, shade);
-            text(g_small, px + 13, py + gr->pic_h - 30, WHITE, line);
+            mid_text(g_small, px + 13, py + gr->pic_h - 18, WHITE, line);
         }
         nice_name(name, sizeof(name), it->name);
         text(g_small, px + 2, py + gr->pic_h + 6, on ? TH.text : TH.sub, name);
@@ -601,9 +612,9 @@ static void draw_grid(bool confirm, const char *message, int settings_row) {
         nice_name(name, sizeof(name), g_items[g_sel].name);
         text(g_mid, 396, 322, TH.sub, name);
         rbox(396, 386, 232, 54, 27, ACCENT);
-        center_text(g_mid, 512, 399, WHITE, TR("A  Hapus", "A  Delete"));
+        mid_center(g_mid, 512, 413, WHITE, TR("A  Hapus", "A  Delete"));
         rbox(652, 386, 232, 54, 27, TH.field);
-        center_text(g_mid, 768, 399, TH.text, TR("B  Batal", "B  Cancel"));
+        mid_center(g_mid, 768, 413, TH.text, TR("B  Batal", "B  Cancel"));
     }
     draw_view_menu();
     draw_settings(settings_row);
@@ -624,6 +635,12 @@ static void draw_prepare(const char *title, int percent) {
     const Hint hints[] = { HINT_BACK(TR("Batal", "Cancel")) };
     draw_footer(NULL, hints, 1);
     SDL_RenderPresent(g_ren);
+}
+
+// The first picture of the recording and its length, for the page the phone opens.
+static void share_picture(const char *path, int seconds) {
+    static uint8_t y[THUMB_W * THUMB_H], u[THUMB_W * THUMB_H / 4], v[THUMB_W * THUMB_H / 4];
+    share_info(seconds, thumb_decode(path, y, u, v) ? y : NULL, u, v, THUMB_W, THUMB_H);
 }
 
 static void draw_share(const uint8_t *qr, const char *url, const char *title) {
@@ -666,9 +683,9 @@ static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bo
         char now[16], end[16];
         int64_t pos = p->pos_ms < 0 ? p->skip_ms : p->pos_ms;
         rbox(24, 22, 60, 60, 30, shade);
-        center_text(g_big, 54, 28, WHITE, "<");
+        text(g_big, 54 - text_width(g_big, "<") / 2, 52 - ink_middle(g_big, '<'), WHITE, "<");
         rbox(100, 28, text_width(g_mid, title) + 40, 48, 24, shade);
-        text(g_mid, 120, 35, WHITE, title);
+        mid_text(g_mid, 120, 52, WHITE, title);
         rbox(584, 304, 112, 112, 56, shade);
         if (p->paused) {                                              // play triangle
             for (int i = 0; i < 44; i++) box(624 + i, 334 + (i * 26) / 44, 1, 52 - (i * 52) / 44, 255, 255, 255, 255);
@@ -678,15 +695,15 @@ static void draw_player(const Player *p, SDL_Texture *tex, const char *title, bo
         }
         rbox(400, 320, 80, 80, 40, shade);
         rbox(800, 320, 80, 80, 40, shade);
-        center_text(g_mid, 440, 342, WHITE, "-10");
-        center_text(g_mid, 840, 342, WHITE, "+10");
+        mid_center(g_mid, 440, 360, WHITE, "-10");
+        mid_center(g_mid, 840, 360, WHITE, "+10");
         text(g_small, 64, 586, WHITE, TR("A  Bersihkan    X  Jeda    Kiri/Kanan  10 dtk    L/R  1 mnt",
                                         "A  Clear    X  Pause    Left/Right  10 s    L/R  1 min"));
         rbox(40, 622, 1200, 68, 34, shade);
         clock_text(now, sizeof(now), (int)(pos / 1000));
         clock_text(end, sizeof(end), (int)(p->dur_ms / 1000));
-        center_text(g_mid, 114, 638, WHITE, now);
-        center_text(g_mid, 1164, 638, WHITE, end);
+        mid_center(g_mid, 114, 656, WHITE, now);
+        mid_center(g_mid, 1164, 656, WHITE, end);
         int w = p->dur_ms ? (int)(900 * pos / p->dur_ms) : 0;
         if (w > 900) w = 900;
         rbox(190, 653, 900, 6, 3, track);
@@ -747,6 +764,7 @@ int main(void) {
     Touch touch = { 0 };
     bool playing = false, confirm = false, sharing = false, sockets = false, preparing = false;
     char send_path[256] = "", send_name[128] = "";
+    int send_seconds = 0;
     uint32_t done_at = 0;
     static uint8_t qr[qrcodegen_BUFFER_LEN_MAX], qr_temp[qrcodegen_BUFFER_LEN_MAX];
     char url[96] = "";
@@ -845,7 +863,7 @@ int main(void) {
                 message = TR("File ini tidak bisa diubah ke MP4", "This file cannot be turned into MP4");
             } else if (R_FAILED(nifmGetCurrentIpAddress(&ip)) || !ip) {
                 message = TR("Wi-Fi belum terhubung (matikan mode pesawat)", "Wi-Fi is not connected (turn off airplane mode)");
-            } else if (!share_start(&g_mp4, send_name, secret, g_lang)) {
+            } else if (!(share_picture(send_path, send_seconds), share_start(&g_mp4, send_name, secret, g_lang))) {
                 message = TR("Server tidak bisa dijalankan", "Could not start the server");
             } else {
                 const uint8_t *q = (const uint8_t *)&ip;
@@ -1056,6 +1074,7 @@ int main(void) {
             u32 ip = 0;
             if (!sockets) sockets = R_SUCCEEDED(socketInitializeDefault());
             item_path(send_path, sizeof(send_path), g_sel);
+            send_seconds = g_items[g_sel].seconds;
             const char *base = nx_base(g_items[g_sel].name);
             snprintf(send_name, sizeof(send_name), "%.*s.mp4", (int)(strlen(base) - 4), base);
             if (!sockets || R_FAILED(nifmGetCurrentIpAddress(&ip)) || !ip) {
