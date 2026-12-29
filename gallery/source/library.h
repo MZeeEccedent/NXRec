@@ -6,13 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include "../../common/names.h"
 
 #define MAX_ITEMS 1024
 #define MAX_GROUPS 256
 
 enum { VIEW_MONTH, VIEW_ALL, VIEW_GAME, VIEW_MODES };
 
-typedef struct { char name[64]; uint64_t size; int seconds; } Item;   // name: "2026-12/rec_….mkv"
+typedef struct { char name[NX_NAME_MAX]; uint64_t size; int seconds; } Item;   // name: "2026-12/….mkv"
 
 static Item g_all[MAX_ITEMS], g_items[MAX_ITEMS];       // everything / what is shown
 static int  g_total, g_count;
@@ -25,20 +26,20 @@ static const char *base_name(const char *name) {
 }
 
 static int month_of(const char *name) {
-    int y, m;
-    if (sscanf(base_name(name), "rec_%4d%2d", &y, &m) == 2 && m >= 1 && m <= 12) return y * 100 + m;
-    return 0;
+    NxName n;
+    return nx_parse_name(name, &n) ? n.year * 100 + n.month : 0;
 }
 
-// Title ID from "rec_date_time_0100ABCD....mkv"; 0 for recordings made before v0.4.5.
+// Title ID of the game; 0 for recordings made before v0.4.5.
 static uint64_t game_of(const char *name) {
-    const char *base = base_name(name);
-    if (strlen(base) != 40 || base[19] != '_') return 0;
-    return strtoull(base + 20, NULL, 16);
+    NxName n;
+    return nx_parse_name(name, &n) ? n.game : 0;
 }
 
 static int newest_first(const void *a, const void *b) {
-    return strcmp(base_name(((const Item *)b)->name), base_name(((const Item *)a)->name));
+    const char *x = ((const Item *)a)->name, *y = ((const Item *)b)->name;
+    const uint64_t sx = nx_stamp(x), sy = nx_stamp(y);
+    return sx != sy ? (sx < sy ? 1 : -1) : strcmp(base_name(y), base_name(x));
 }
 
 static void add_file(const char *folder, const char *file) {

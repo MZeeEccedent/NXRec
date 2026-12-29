@@ -8,6 +8,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 
 **Recorder (sysmodule)**
 - 720p30 H.264 video with AAC game audio, saved as MKV
+- File names with game name, date, time and title ID
 - Timer limit from 30 seconds to 1 hour, or unlimited
 - File split from 30 seconds to 30 minutes, plus automatic split below the FAT32 4 GB limit
 - Pause and resume
@@ -15,10 +16,11 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Recordings are sorted into month folders
 
 **HUD overlay (Tesla / Ultrahand)**
-- Movable capsule with touch start, stop and pause, in three sizes
-- Record/pause button pairs, including hold-to-trigger choices
-- Choose whether NXRec appears in the video: none, capsule only, or all
-- Adjustable transparency for the menu and the capsule
+- Movable capsule with touch start, stop and pause; three shapes and five sizes
+- Separate record and pause key combos, including hold-to-trigger choices
+- Choose whether the capsule appears in the video
+- Themes: follow Ultrahand, dark, OLED black or light
+- Adjustable opacity for the menu and the capsule
 - English and Indonesian
 
 **Gallery (homebrew app)**
@@ -27,7 +29,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Three grid sizes
 - Dark, light and OLED black themes with three accent colors
 - Clean player screen: show or hide the controls with a tap
-- Send a video to your phone over Wi-Fi with a QR code
+- Send a video to your phone as MP4 over Wi-Fi with a QR code, optionally deleting it after sending
 
 ## Requirements
 - Nintendo Switch running Atmosphère (developed on firmware 23.0.1, Atmosphère 1.12.3)
@@ -47,6 +49,8 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 | Close the overlay | Press both sticks (L3 + R3) |
 
 Recordings are saved to `videos/NXRec/YYYY-MM/`. Closing the overlay does not stop a recording.
+
+Some key combos may clash with a game or another overlay; the menu notes this. Delete after sending cannot be undone, so check that your phone really saved the video before relying on it.
 
 ## Known limitations
 - Output is limited to the console's own recorder: 720p at 30 fps.

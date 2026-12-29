@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.8
+- Video file names now include the game name, date, time and title ID
+- Send to phone as MP4, converted on the fly (no extra copy on the SD card)
+- Optional "Delete after sending" (off by default)
+- Gallery: simpler side settings with pop-up lists, smaller footer and text
+- Gallery: month view is now a list like the game list; ZL/ZR month switching removed
+- HUD: themes (follow Ultrahand, dark, OLED black, light) and sliders for opacity and capsule size
+- HUD: many more key combos, separate record and pause lists, choices shown in a list
+- HUD: capsule shapes (capsule, square, time only); close button removed from the capsule
+- HUD: "In video" simplified to show the capsule in recordings or not
+- Fixed the HUD menu shrinking together with the capsule
+
 ## 0.4.7
 - HUD menu redesigned as cards, semi-transparent and aligned with Ultrahand
 - Bigger round capsule buttons, blinking red dot while recording, yellow timer when paused

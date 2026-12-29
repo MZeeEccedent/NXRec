@@ -8,6 +8,7 @@
 #include <switch.h>
 
 #include "../../common/keys.h"
+#include "../../common/names.h"
 #include "aac.h"
 #include "grcd.h"
 #include "led.h"
@@ -78,7 +79,9 @@ static uint64_t   g_start_ms;   // first recorded frame
 static bool       g_paused;     // frames are read but not written
 static bool       g_need_idr;   // just resumed: wait for a keyframe
 static uint64_t   g_pause_at_ms, g_paused_total_ms;
-static char       g_name[48];   // file being written, for the overlay
+static char       g_name[NX_NAME_MAX];   // file being written, for the overlay
+static char       g_title[64];           // game name for file names, "" if unknown
+static u64        g_title_id;
 static unsigned   g_rec_key, g_pause_key;
 
 static uint64_t now_ms(void) { return armTicksToNs(armGetSystemTick()) / 1000000ULL; }
@@ -280,7 +283,7 @@ typedef struct { uint64_t since; bool fired; } Trigger;
 
 // True once per press; hold choices wait for hold_ms and ignore presses made with L/R/ZL/ZR.
 static bool triggered(Trigger *tr, u64 buttons, const NxKey *k, uint64_t t) {
-    if (!k->mask || (buttons & k->mask) != k->mask || (k->hold_ms && (buttons & NX_SHOULDERS))) {
+    if (!nx_combo_down(buttons, k)) {
         tr->since = 0;
         tr->fired = false;
         return false;
@@ -303,9 +306,34 @@ static u64 game_id(void) {
     return id;
 }
 
+// The name of the running game. Nothing is being written while this runs, so the
+// idle disk ring serves as the (large) buffer the system wants.
+_Static_assert(DISK_RING_SIZE >= sizeof(NsApplicationControlData), "ring too small");
+static void load_title(void) {
+    u64 id = game_id();
+    if (id == g_title_id && g_title[0]) return;
+    g_title_id = id;
+    g_title[0] = 0;
+    if (!id || R_FAILED(nsInitialize())) return;
+    NsApplicationControlData *data = (NsApplicationControlData *)g_disk_ring;
+    u64 size = 0;
+    memset(data, 0, sizeof(*data));
+    if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, id, data, sizeof(*data), &size))) {
+        // 16 language entries of 0x300 bytes at the start of the NACP: take the first one filled in
+        const char *entry = (const char *)&data->nacp;
+        for (int i = 0; i < 16 && !g_title[0]; i++) {
+            char raw[0x201];
+            memcpy(raw, entry + i * 0x300, 0x200);
+            raw[0x200] = 0;
+            nx_clean_title(g_title, sizeof(g_title), raw);
+        }
+    }
+    nsExit();
+}
+
 // Call with g_mkv_mutex held.
 static bool open_file(void) {
-    char path[96];
+    char path[256];
     u64 ts = 0;
     TimeCalendarTime c;
     if (g_time_ok && R_SUCCEEDED(timeGetCurrentTime(TimeType_LocalSystemClock, &ts)) &&
@@ -313,9 +341,9 @@ static bool open_file(void) {
     {
         snprintf(path, sizeof(path), "sdmc:/videos/NXRec/%04u-%02u", c.year, c.month);
         mkdir(path, 0777);
-        snprintf(path, sizeof(path), "sdmc:/videos/NXRec/%04u-%02u/rec_%04u%02u%02u_%02u%02u%02u_%016llX.mkv",
-                 c.year, c.month, c.year, c.month, c.day, c.hour, c.minute, c.second,
-                 (unsigned long long)game_id());
+        snprintf(path, sizeof(path), "sdmc:/videos/NXRec/%04u-%02u/%s%s%04u-%02u-%02u %02u.%02u.%02u [%016llX].mkv",
+                 c.year, c.month, g_title, g_title[0] ? " " : "", c.year, c.month, c.day, c.hour, c.minute, c.second,
+                 (unsigned long long)g_title_id);
     }
     else
         snprintf(path, sizeof(path), "sdmc:/videos/NXRec/rec_%llu.mkv", (unsigned long long)armGetSystemTick());
@@ -417,6 +445,7 @@ static void audio_thread(void *arg) {
 }
 
 static void start_recording(void) {
+    load_title();
     if (sd_free_mb() < MIN_FREE_MB || R_FAILED(studio_grcd_open(&g_grcd))) {
         if (g_hidsys_ok) studio_led_set(STUDIO_LED_ERROR, true);
         return;
@@ -515,7 +544,7 @@ int main(void) {
 
     Trigger rec_trigger = {0, false}, pause_trigger = {0, false};
     int hud = 0;
-    char hud_name[48] = {0};
+    char hud_name[NX_NAME_MAX] = {0};
     uint64_t last_check = 0, last_cmd = 0, last_keys = 0;
     load_keys();
 
