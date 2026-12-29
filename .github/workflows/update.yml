@@ -2,6 +2,7 @@ name: Update source
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: ['NXRec-v*.zip']
 permissions:
   contents: write
