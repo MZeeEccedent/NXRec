@@ -524,7 +524,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.2 - MZee"), 31, TH.sub, "v0.6.2 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.3 - MZee"), 31, TH.sub, "v0.6.3 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;

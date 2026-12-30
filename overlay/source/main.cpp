@@ -1,4 +1,4 @@
-// NXRec HUD v0.6.2 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.6.3 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -899,7 +899,7 @@ void drawMenu(tsl::gfx::Renderer *r) {
     const bool more = g_page == PAGE_MORE;
     const bool video = g_page == PAGE_VIDEO, extra = g_page == PAGE_EXTRA, root = !more && !video && !extra;
     r->drawString(extra ? TR("Tambahan", "Extras") : video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.6.2  -  MZee", false, 22, 80, 18, g_th.sub);
+    r->drawString("v0.6.3  -  MZee", false, 22, 80, 18, g_th.sub);
     if (root && g_freeBytes >= 0) {
         bool full = sdFull();
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
@@ -1044,7 +1044,8 @@ public:
             }
             size = mini ? 30 : (limit >= 3600 || s >= 3600) ? 30 : 36;
         } else {
-            snprintf(line, sizeof(line), "%s", LIMITS[g_limit] && !mini ? LIMIT_NAMES[g_lang][g_limit] : "REC");
+            // idle reads 00:00, not "REC": the first recorded frames can still show the idle capsule
+            snprintf(line, sizeof(line), "%s", LIMITS[g_limit] && !mini ? LIMIT_NAMES[g_lang][g_limit] : "00:00");
             if (!LIMITS[g_limit] || mini) size = mini ? 30 : 36;
         }
         char shape[64];

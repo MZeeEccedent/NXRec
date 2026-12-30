@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.6.3
+- HUD: the idle capsule reads 00:00 instead of "REC", so "REC" no longer appears at the start of a video
+
 ## 0.6.2
 - Record keys now start a recording only while the HUD is on screen (can be turned off in More > Extras)
 - HUD: the capsule switches to 00:00 much sooner after pressing the keys
