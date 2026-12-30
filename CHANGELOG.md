@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2
+- HUD: while recording with the capsule shown in the video, every shape shows only the numbers; the buttons come back when recording stops or when the option is off. A tap opens the menu
+
+## 0.7.1
+- Removed the "trim first 0.5 s" option of 0.7.0: recordings with the capsule came out all green
+- HUD: the idle capsule reads 00:00 again, as in 0.6.3
+
 ## 0.7.0
 - Gallery rebuilt in the style of the console's Album: videos and photos together
 - Grid, folder (by game or month) and list views; filter by type, game or month
@@ -7,8 +14,6 @@
 - New clip editor with a picture timeline and two handles, by touch or buttons
 - Delete several files at once, with the freed space shown; send photos to the phone too
 - Settings show only what matters where you are
-- HUD: option to trim the first 0.5 s when the capsule is recorded, so "REC" is not seen
-- HUD: the idle capsule reads "REC" again
 
 ## 0.6.3
 - HUD: the idle capsule reads 00:00 instead of "REC", so "REC" no longer appears at the start of a video

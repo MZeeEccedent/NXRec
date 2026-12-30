@@ -21,7 +21,7 @@
 
 
 #define VIDEO_DIR "sdmc:/videos/NXRec"
-#define VERSION "v0.7.0 - MZee"
+#define VERSION "v0.7.2 - MZee"
 #define SLOTS 48
 #define FOOT_Y 668
 

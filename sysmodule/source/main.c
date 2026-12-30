@@ -76,8 +76,6 @@ static uint32_t   g_limit_s;    // 0 = no limit
 static uint32_t   g_split_s;    // 0 = only the FAT32 split
 static uint32_t   g_min_free_mb = 1024;   // stop (or refuse to start) below this
 static uint64_t   g_start_ms;   // first recorded frame
-static uint64_t   g_trim_us;    // left out at the start, while the capsule still changes
-static uint64_t   g_first_us;   // time of the first picture that arrived, 0 = none yet
 static bool       g_paused;     // frames are read but not written
 static bool       g_need_idr;   // just resumed: wait for a keyframe
 static uint64_t   g_pause_at_ms, g_paused_total_ms;
@@ -407,8 +405,7 @@ static void video_thread(void *arg) {
         mutexLock(&g_mkv_mutex);
         if (g_want && !g_fail && !g_paused) {
             if (!g_mkv.is_open) {
-                if (!g_first_us) g_first_us = ts;
-                if (idr && ts >= g_first_us + g_trim_us) {      // every file starts on a keyframe
+                if (idr) {                       // every file starts on a keyframe
                     if (open_file()) { g_base_us = ts; g_off_ms = 0; }
                     else g_fail = true;
                 }
@@ -503,10 +500,6 @@ static void start_recording(void) {
         fclose(sf);
     }
     g_start_ms = 0;
-    // only needed when the capsule shows in recordings; trim.txt can turn it off
-    g_trim_us = read_setting("sdmc:/config/nxrec/record_vis.txt", 0) &&
-                read_setting("sdmc:/config/nxrec/trim.txt", 1) ? 500000 : 0;
-    g_first_us = 0;
     g_paused = g_need_idr = false;
     g_paused_total_ms = 0;
     g_last_frame_ms = now_ms();
