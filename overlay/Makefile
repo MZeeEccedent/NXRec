@@ -10,7 +10,7 @@ SOURCES     := source
 INCLUDES    := include
 APP_TITLE   := NXRec
 APP_AUTHOR  := MZee
-APP_VERSION := 0.6.0
+APP_VERSION := 0.6.1
 NO_ICON     := 1
 
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE

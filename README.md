@@ -22,7 +22,7 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - Choose whether the capsule appears in the video
 - Themes: follow Ultrahand, dark, OLED black or light
 - Adjustable opacity for the menu and the capsule
-- Place, resize and restyle the capsule on a darkened screen with the sticks
+- Place, resize and restyle the capsule with the sticks
 - Optional vibration, and a capsule that fades while recording
 - English and Indonesian
 

@@ -1,4 +1,4 @@
-// NXRec HUD v0.6.0 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.6.1 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -491,7 +491,6 @@ bool docked() {
 void endEdit(bool keep) {
     if (!g_edit) return;
     g_edit = false;
-    tsl::gfx::Renderer::dim(false);
     if (keep) {
         savePosition();
         writeNumber("sdmc:/config/nxrec/shape.txt", g_shape);
@@ -511,7 +510,6 @@ void startEdit() {
     g_edit = true;
     g_menu = false;
     g_page = PAGE_MAIN;
-    tsl::gfx::Renderer::dim(true);
     tsl::hlp::requestForeground(true);
     place();
 }
@@ -879,7 +877,7 @@ void drawMenu(tsl::gfx::Renderer *r) {
     const bool more = g_page == PAGE_MORE;
     const bool video = g_page == PAGE_VIDEO, extra = g_page == PAGE_EXTRA, root = !more && !video && !extra;
     r->drawString(extra ? TR("Tambahan", "Extras") : video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.6.0  -  MZee", false, 22, 80, 18, g_th.sub);
+    r->drawString("v0.6.1  -  MZee", false, 22, 80, 18, g_th.sub);
     if (root && g_freeBytes >= 0) {
         bool full = sdFull();
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
@@ -991,7 +989,6 @@ class HudElement : public tsl::elm::Element {
 public:
     void draw(tsl::gfx::Renderer *r) override {
         r->fillScreen({ 0x0, 0x0, 0x0, 0x0 });
-        g_blink++;
 
         if (g_menu) {
             g_tick++;
@@ -1050,7 +1047,7 @@ public:
         };
         roundRect(r, x, y, g_capW, h, round, faded(g_th.bg, dimmed ? 0 : g_capLevel), true);
         if (mini) {
-            if (!rec || g_paused || blinkOn) roundRect(r, x + z(16), y + z(19), z(14), z(14), z(7), soft(g_paused ? WARN : RED));
+            if (!rec || g_paused || blinkOn) roundRect(r, x + z(16), y + z(19), z(14), z(14), z(7), (g_paused ? WARN : RED));
             if (!g_paused || blinkOn) time(x + z(40));
         } else if (rec) {
             const tsl::Color second = g_theme == 3 ? g_th.sub : g_th.card;
@@ -1067,7 +1064,7 @@ public:
                 roundRect(r, x + z(106), y + z(23), z(8), z(26), z(3), soft(WHITE));
             }
             if (g_paused || blinkOn)                                         // red light, steady while paused
-                roundRect(r, x + z(146), y + z(30), z(12), z(12), z(6), soft(g_paused ? WARN : RED));
+                roundRect(r, x + z(146), y + z(30), z(12), z(12), z(6), (g_paused ? WARN : RED));
             if (!g_paused || blinkOn) time(x + z(168));                      // blinks while paused
         } else {
             roundRect(r, x + z(6), y + z(6), z(60), z(60), button, WHITE);
@@ -1105,6 +1102,8 @@ class HudGui : public tsl::Gui {
     bool m_down = false, m_ours = false, m_drag = false, m_combo = false;
     s32  m_startX = 0, m_startY = 0, m_lastX = 0, m_lastY = 0, m_baseX = 0, m_baseY = 0, m_baseTop = 0;
     int  m_slider = -1;                  // slider row being dragged
+    u64  m_shown[8] = {};                // what the capsule picture was drawn from
+    u32  m_force = 60;                   // frames to draw regardless (start, shown again)
 
     void choose() {
         const bool vibe = g_pick == PK_VIBE;
@@ -1407,6 +1406,28 @@ public:
         }
         touch();
     }
+    // The menu and the placing mode are drawn every frame. The capsule alone is
+    // drawn only when something on it changes, or it flashes in recordings.
+    bool needsRedraw() override {
+        g_blink++;
+        if (g_menu || g_edit) { m_force = 2; return true; }
+        const bool rec = g_recording || g_starting;
+        const bool dimmed = g_fade && g_recording && !g_paused && g_blink - g_touched > 180;
+        const u64 now[8] = {
+            (u64)g_recording | (u64)(g_starting != 0) << 1 | (u64)g_paused << 2 | (u64)dimmed << 3 |
+                (u64)sdFull() << 4 | (u64)(rec && (g_blink / 30) % 2) << 5,
+            (u64)g_now, (u64)g_start, (u64)g_elapsed,
+            (u64)g_activeLimit << 32 | (u64)g_limit << 16 | (u64)g_lang,
+            (u64)g_shape << 32 | (u64)g_theme << 16 | (u64)g_capLevel,
+            (u64)(u32)g_offX << 32 | (u32)g_offY,
+            (u64)(u32)g_capW << 32 | (u32)(g_layerScale * 1000),
+        };
+        bool changed = false;
+        for (int i = 0; i < 8; i++) { changed |= now[i] != m_shown[i]; m_shown[i] = now[i]; }
+        if (m_force) { m_force--; return true; }
+        return changed;
+    }
+    void redraw() override { m_force = 60; }
     bool handleInput(u64 down, u64 held, const HidTouchState &, HidAnalogStickState left, HidAnalogStickState right) override {
         const u64 quit = HidNpadButton_StickL | HidNpadButton_StickR;
         if ((held & quit) == quit) { endEdit(false); tsl::Overlay::get()->close(); }

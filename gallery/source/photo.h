@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <SDL.h>
 #include <sys/stat.h>
 #include <libavcodec/avcodec.h>
 
@@ -59,9 +61,9 @@ static bool photo_bmp(const AVFrame *f, const char *path) {
                                    { 22, (uint32_t)h }, { 26, 1 | 24 << 16 }, { 34, (uint32_t)(row * h) } };
     for (int i = 0; i < 7; i++)
         for (int k = 0; k < 4; k++) head[fields[i][0] + k] = fields[i][1] >> (8 * k);
-    FILE *out = line ? fopen(path, "wb") : NULL;
-    bool ok = out && fwrite(head, 1, 54, out) == 54;
-    for (int j = h - 1; ok && j >= 0; j--) {
+    // the whole picture is built first and written in one go: row by row was slow on SD
+    uint8_t *all = (uint8_t *)malloc(row * h);
+    for (int j = h - 1; line && all && j >= 0; j--) {
         const uint8_t *y = f->data[0] + j * f->linesize[0];
         const uint8_t *u = f->data[1] + j / 2 * f->linesize[1], *v = f->data[2] + j / 2 * f->linesize[2];
         for (int i = 0; i < w; i++) {
@@ -70,10 +72,13 @@ static bool photo_bmp(const AVFrame *f, const char *path) {
             line[i * 3 + 1] = photo_clip((c - 55 * d - 136 * e) >> 8);
             line[i * 3 + 2] = photo_clip((c + 459 * e) >> 8);
         }
-        ok = fwrite(line, 1, row, out) == row;
+        memcpy(all + (size_t)(h - 1 - j) * row, line, row);
     }
+    FILE *out = line && all ? fopen(path, "wb") : NULL;
+    bool ok = out && fwrite(head, 1, 54, out) == 54 && fwrite(all, 1, row * h, out) == row * h;
     if (out) ok = fclose(out) == 0 && ok;
     if (!ok) remove(path);
+    free(all);
     free(line);
     return ok;
 }
@@ -87,4 +92,44 @@ static bool photo_save(const AVFrame *f, const char *folder, const char *name, i
     if (photo_jpeg(f, path)) return true;
     snprintf(path, sizeof(path), "%s/%s %d.bmp", folder, name, ms);
     return photo_bmp(f, path);
+}
+
+// Saving on a second thread, so the video and the buttons keep going.
+static struct {
+    SDL_Thread *thread;
+    SDL_atomic_t state;          // 0 idle, 1 saving, 2 saved, 3 failed
+    AVFrame *frame;              // its own reference to the picture
+    char folder[256], name[256];
+    int ms;
+} g_photo;
+
+static int photo_work(void *unused) {
+    (void)unused;
+    SDL_AtomicSet(&g_photo.state, photo_save(g_photo.frame, g_photo.folder, g_photo.name, g_photo.ms) ? 2 : 3);
+    return 0;
+}
+
+// 0 while nothing has finished, 1 saved, -1 failed. Reports each result once.
+static int photo_poll(bool wait) {
+    if (!g_photo.thread || (!wait && SDL_AtomicGet(&g_photo.state) == 1)) return 0;
+    SDL_WaitThread(g_photo.thread, NULL);
+    g_photo.thread = NULL;
+    av_frame_free(&g_photo.frame);
+    const int result = SDL_AtomicGet(&g_photo.state) == 2 ? 1 : -1;
+    SDL_AtomicSet(&g_photo.state, 0);
+    return result;
+}
+
+// False if a picture is still being saved or there is nothing to save.
+static bool photo_start(const AVFrame *f, const char *folder, const char *name, int ms) {
+    if (g_photo.thread || !f || !f->data[0]) return false;
+    g_photo.frame = av_frame_clone(f);
+    if (!g_photo.frame) return false;
+    snprintf(g_photo.folder, sizeof(g_photo.folder), "%s", folder);
+    snprintf(g_photo.name, sizeof(g_photo.name), "%s", name);
+    g_photo.ms = ms;
+    SDL_AtomicSet(&g_photo.state, 1);
+    g_photo.thread = SDL_CreateThread(photo_work, "photo", NULL);
+    if (!g_photo.thread) { av_frame_free(&g_photo.frame); SDL_AtomicSet(&g_photo.state, 0); return false; }
+    return true;
 }

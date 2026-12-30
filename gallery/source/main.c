@@ -524,7 +524,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.0 - MZee"), 31, TH.sub, "v0.6.0 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.1 - MZee"), 31, TH.sub, "v0.6.1 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
@@ -947,6 +947,12 @@ int main(void) {
         if (playing) {
             if (edit.note && SDL_GetTicks() > note_until) edit.note = NULL;
 #define NOTE(words) (edit.note = (words), note_until = SDL_GetTicks() + 2500)
+            const int photo = photo_poll(false);
+            if (photo) {
+                NOTE(photo > 0 ? TR("Foto disimpan di videos/NXRec/Foto", "Photo saved in videos/NXRec/Foto")
+                               : TR("Gagal menyimpan foto", "Could not save the photo"));
+                osd = 240;
+            }
             if (edit.saving) {                                   // copying the clip
                 if ((down & (HidNpadButton_B | HidNpadButton_Plus)) || (osd && tap && touch.x < 120 && touch.y < 110)) {
                     cut_close(&cut, false);
@@ -1010,9 +1016,8 @@ int main(void) {
                 if ((down & HidNpadButton_ZR) || tool == 1) {
                     char base[NX_NAME_MAX];
                     snprintf(base, sizeof(base), "%.*s", (int)(strlen(base_name(playing_name)) - 4), base_name(playing_name));
-                    NOTE(photo_save(player.frame, VIDEO_DIR "/Foto", base, (int)pos)
-                             ? TR("Foto disimpan di videos/NXRec/Foto", "Photo saved in videos/NXRec/Foto")
-                             : TR("Gagal menyimpan foto", "Could not save the photo"));
+                    if (photo_start(player.frame, VIDEO_DIR "/Foto", base, (int)pos))
+                        NOTE(TR("Menyimpan foto...", "Saving the photo..."));
                 }
                 if ((down & HidNpadButton_Minus) || tool == 0) {
                     edit.cutting = true;
@@ -1387,6 +1392,7 @@ int main(void) {
         load_one_thumb();
     }
     if (playing) player_close(&player);
+    photo_poll(true);                                    // finish the file before quitting
     cut_close(&cut, false);
     share_reset();
     for (int i = 0; i < SHARE_MAX_FILES; i++) mp4_free(&g_mp4[i]);
