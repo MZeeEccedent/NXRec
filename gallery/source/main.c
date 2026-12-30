@@ -21,7 +21,7 @@
 
 
 #define VIDEO_DIR "sdmc:/videos/NXRec"
-#define VERSION "v0.7.2 - MZee"
+#define VERSION "v0.7.3 - MZee"
 #define SLOTS 48
 #define FOOT_Y 668
 
@@ -558,7 +558,7 @@ static void draw_toast(const char *words, int y) {
 }
 
 // ---- pop-up lists: filter, actions, settings, questions ----
-enum { M_NONE, M_FILTER, M_GAMES, M_MONTHS, M_ACTIONS, M_SENDHOW, M_DELETE, M_INFO, M_SETTINGS, M_CHOICE };
+enum { M_NONE, M_FILTER, M_GAMES, M_MONTHS, M_ACTIONS, M_SENDHOW, M_DELETE, M_INFO, M_SETTINGS, M_CHOICE, M_FPS60 };
 enum { AT_CENTER, AT_LEFT, AT_RIGHT };
 #define MENU_MAX (MAX_GROUPS + 8)
 #define ROW_H 54
@@ -770,6 +770,24 @@ static void length_of(char *out, size_t n, const Item *it) {
     else                  snprintf(out, n, "--:--");
 }
 
+// Frame rate of each recording seen, read once. Only one file is opened per screen drawn.
+#define FPS_SLOTS 256
+static struct { char name[NX_NAME_MAX]; int fps; } g_fps[FPS_SLOTS];
+static int g_fps_next, g_fps_budget = 1;
+
+static int fps_of(const Item *it, bool now) {
+    if (it->photo || is_recording(it)) return 0;
+    for (int i = 0; i < FPS_SLOTS; i++)
+        if (!strcmp(g_fps[i].name, it->name)) return g_fps[i].fps;
+    if (!now && g_fps_budget <= 0) return 0;
+    g_fps_budget--;
+    char path[256];
+    item_path(path, sizeof(path), it->name);
+    const int slot = g_fps_next++ % FPS_SLOTS;
+    snprintf(g_fps[slot].name, sizeof(g_fps[slot].name), "%s", it->name);
+    return g_fps[slot].fps = video_fps(path);
+}
+
 static void draw_tile(const Item *it, int x, int y, int w, int h, bool on) {
     const SDL_Color shade = { 0, 0, 0, 190 };
     char line[32];
@@ -784,6 +802,12 @@ static void draw_tile(const Item *it, int x, int y, int w, int h, bool on) {
     int tw = text_width(g_small, line);
     rbox(x + w - tw - 20, y + h - 31, tw + 14, 26, 13, shade);
     mid_text(g_small, x + w - tw - 13, y + h - 18, WHITE, line);
+    const int fps = fps_of(it, false);
+    if (fps) {
+        snprintf(line, sizeof(line), "%dfps", fps);
+        rbox(x + 6, y + h - 31, text_width(g_small, line) + 14, 26, 13, fps == 60 ? ACCENT : shade);
+        mid_text(g_small, x + 13, y + h - 18, WHITE, line);
+    }
     if (g_mode != MODE_BROWSE) tick(x + 8, y + 8, it->marked);
     else if (strstr(it->name, " (clip)")) {
         const char *tag = g_lang ? "CLIP" : "KLIP";
@@ -806,7 +830,13 @@ static void draw_row(const Item *it, int x, int y, int w, bool on) {
     draw_picture(it->name, tx, y + 6, 96, 54);
     const SDL_Color c = on ? WHITE : TH.text, s = on ? WHITE : TH.sub;
     item_title(name, sizeof(name), it->name);
-    fit_text(line, sizeof(line), name, g_mid, w - 620);
+    fit_text(line, sizeof(line), name, g_mid, w - 690);
+    const int fps = fps_of(it, false);
+    if (fps) {
+        char rate[16];
+        snprintf(rate, sizeof(rate), "%dfps", fps);
+        mid_text(g_small, x + w - 540, y + 33, s, rate);
+    }
     mid_text(g_mid, tx + 112, y + 33, c, line);
     item_date(line, sizeof(line), it->name);
     mid_text(g_small, x + w - 450, y + 33, s, line);
@@ -1229,6 +1259,30 @@ static void ask_delete(int count) {
     g_menu.sel = 1;
 }
 
+// Shown once before a 60 fps video, until "don't show again" is picked.
+#define WARN60_PATH "sdmc:/config/nxrec/warn60.txt"
+static bool warn60_wanted(void) {
+    struct stat st;
+    return stat(WARN60_PATH, &st) != 0;
+}
+
+static void warn60_off(void) {
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/nxrec", 0777);
+    FILE *f = fopen(WARN60_PATH, "w");
+    if (f) { fputs("1\n", f); fclose(f); }
+}
+
+static void warn60_open(void) {
+    menu_open(M_FPS60, AT_CENTER, "Video 60fps");
+    menu_add(0, TR("Di Switch gambar bisa pecah", "The picture may break up"), NULL);
+    menu_add(0, TR("atau tersendat. File tetap bagus.", "or stutter. The file is fine."), NULL);
+    menu_add(1, TR("Putar", "Play"), NULL);
+    menu_add(2, TR("Putar, jangan tampilkan lagi", "Play, do not show again"), NULL);
+    menu_add(3, TR("Batal", "Cancel"), NULL);
+    g_menu.sel = 2;
+}
+
 static void save_photo(Screen *s, int64_t pos) {
     char base[NX_NAME_MAX];
     const char *file = base_name(s->item.name);
@@ -1402,6 +1456,19 @@ int main(void) {
                     } else {
                         g_mode = MODE_SEND;
                         for (int i = 0; i < g_count; i++) g_items[i].marked = !strcmp(g_items[i].name, view.item.name);
+                    }
+                } else if (kind == M_FPS60) {
+                    if (pick == 0) warn60_open();
+                    else if (pick != 3 && g_sel < g_count) {
+                        if (pick == 2) warn60_off();
+                        if (view_open(&view, &g_items[g_sel])) {
+                            viewing = true;
+                            awake = true;
+                            message = NULL;
+                        } else {
+                            view_close(&view);
+                            SAY(g_player_error);
+                        }
                     }
                 } else if (kind == M_DELETE && pick == 1) {
                     int failed = 0;
@@ -1750,14 +1817,18 @@ int main(void) {
                     g_in_folder = true;
                     go_top();
                 } else if ((down & HidNpadButton_A) && it && !is_recording(it)) {
-                    if (view_open(&view, it)) {
+                    if (warn60_wanted() && fps_of(it, true) == 60) {
+                        warn60_open();
+                    } else if (view_open(&view, it)) {
                         viewing = true;
                         awake = !view.item.photo;
                         message = NULL;
                         continue;
                     }
-                    view_close(&view);
-                    SAY(view.item.photo ? TR("Foto tidak bisa dibuka", "Cannot open the photo") : g_player_error);
+                    if (g_menu.kind != M_FPS60) {
+                        view_close(&view);
+                        SAY(view.item.photo ? TR("Foto tidak bisa dibuka", "Cannot open the photo") : g_player_error);
+                    }
                 }
             }
         }
@@ -1791,6 +1862,7 @@ int main(void) {
         }
 
         g_zones = 0;
+        g_fps_budget = 1;
         draw_browse(message);
         draw_menu();
         SDL_RenderPresent(g_ren);

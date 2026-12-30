@@ -79,6 +79,11 @@ static bool player_open(Player *p, const char *path) {
         if (t == AVMEDIA_TYPE_AUDIO && p->ai < 0) p->ai = i;
     }
     if (p->vi >= 0) p->vdec = open_decoder(p->fmt->streams[p->vi], 4);
+    // 720p at 60 is heavy for the console: skip the smoothing filter so pictures arrive in time.
+    if (p->vdec && av_q2d(p->fmt->streams[p->vi]->avg_frame_rate) > 45) {
+        p->vdec->skip_loop_filter = AVDISCARD_ALL;
+        p->vdec->flags2 |= AV_CODEC_FLAG2_FAST;
+    }
     p->pkt = av_packet_alloc();
     p->frame = av_frame_alloc();
     p->aframe = av_frame_alloc();
@@ -261,6 +266,31 @@ static void player_seek(Player *p, int64_t ms) {
         p->ended = false;
         player_pause(p, false);
     }
+}
+
+// 30 or 60 from the first pictures of a recording; 0 if it cannot be read.
+static int video_fps(const char *path) {
+    char url[160];
+    snprintf(url, sizeof(url), "file:%s", path);
+    AVFormatContext *fmt = NULL;
+    if (avformat_open_input(&fmt, url, NULL, NULL) < 0) return 0;
+    int vi = -1;
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { vi = i; break; }
+    AVPacket *pkt = av_packet_alloc();
+    int64_t first = 0, last = 0;
+    int n = 0;
+    for (int i = 0; vi >= 0 && pkt && i < 80 && n < 16 && av_read_frame(fmt, pkt) >= 0; i++) {
+        if (pkt->stream_index == vi && pkt->pts != AV_NOPTS_VALUE) {
+            last = av_rescale_q(pkt->pts, fmt->streams[vi]->time_base, (AVRational){ 1, 1000 });
+            if (!n++) first = last;
+        }
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&fmt);
+    if (n < 4 || last <= first) return 0;
+    return (last - first) / (n - 1) < 25 ? 60 : 30;
 }
 
 #define THUMB_W 384

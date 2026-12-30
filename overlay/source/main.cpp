@@ -1,4 +1,4 @@
-// NXRec HUD v0.7.2 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.7.3 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Always hidden from recordings.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -54,7 +54,7 @@ const int KEY_PAIRS[][2] = { { 0, 1 }, { 5, 15 }, { 4, 3 }, { 9, 8 }, { 7, 6 }, 
 
 enum { PAGE_MAIN, PAGE_MORE, PAGE_PICK, PAGE_LIST, PAGE_VIDEO, PAGE_EXTRA };
 enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_LIMIT, ROW_SPLIT, ROW_RECKEY, ROW_PAUSEKEY, ROW_MORE, ROW_QUIT, MAIN_ROWS };
-enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_EXTRA, SET_VIDEO, SET_LANG, SET_ROWS };
+enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_EXTRA, SET_VIDEO, SET_LANG, SET_ROWS };
 enum { EX_FADE, EX_VIBE, EX_FREE, EX_LOCK, EX_ROWS };
 enum { VID_FPS, VID_RATE, VID_ROWS };
 enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS, PK_LANG, PK_VIBE, PK_FREE };
@@ -73,9 +73,8 @@ u32  g_activeLimit = 0, g_elapsed = 0;
 char g_current[NX_NAME_MAX] = "-";                   // file being recorded
 s64  g_freeBytes = -1;
 int  g_limit = 7, g_split = 0, g_pos = 0, g_size = 5, g_rec = NX_REC_DEFAULT, g_pauseKey = NX_PAUSE_DEFAULT;
-int  g_theme = 0, g_shape = SHAPE_PILL, g_vis = 0;   // g_vis: capsule shows in recordings
+int  g_theme = 0, g_shape = SHAPE_PILL;
 int  g_menuLevel = 7, g_capLevel = 6;                // background strength, 1..10
-bool g_inRec = false;
 int  g_fade = 0, g_vibe = 0, g_minFree = 1;          // fade while recording, vibration level, MIN_FREE index
 u32  g_blink = 0;                                    // frames drawn
 u32  g_touched = 0;                                  // frame of the last thing the user did
@@ -400,16 +399,10 @@ void preset() {
     if (g_pos == 3) { g_x = 1280 - w - 10;  g_y = (720 - h) / 2; }
 }
 
-void applyVisibility() {
-    bool want = g_vis && !g_menu && !g_edit;
-    if (want != g_inRec && tsl::gfx::Renderer::setInRecording(want)) g_inRec = want;
-}
-
 // The panel sits on the left edge; the capsule uses the saved size and position.
 // The layer is as tall as the screen, so it is kept on screen and the capsule is
 // moved inside the framebuffer instead.
 void place() {
-    applyVisibility();
     float s = g_menu ? 1.0f : scale();
     if (s != g_layerScale) {
         // Back to the corner first: growing a layer where the capsule was would
@@ -473,7 +466,6 @@ void loadSettings() {
         if (number("sdmc:/config/nxrec/split.txt", v))
             for (int i = 0; i < SPLIT_COUNT; i++) if (SPLITS[i] == v) g_split = i;
         if (number("sdmc:/config/nxrec/lang.txt", v))       g_lang = v == 1;
-        if (number("sdmc:/config/nxrec/record_vis.txt", v)) g_vis = v != 0;
         if (number("sdmc:/config/nxrec/fade.txt", v))       g_fade = v != 0;
         if (number("sdmc:/config/nxrec/combo_lock.txt", v)) g_keysNeedHud = v != 0;
         if (number("sdmc:/config/nxrec/vibe.txt", v) && v < 4) g_vibe = v;
@@ -666,8 +658,8 @@ bool isSlider(int row) { return g_page == PAGE_MORE && (row == SET_SIZE || row =
 Rect rowRect(int i) {
     if (g_page == PAGE_MORE) {
         if (i < SET_SIZE) return { CARD_X, 96 + i * 50, CARD_W, 50 };
-        if (i < SET_VIS)  return { CARD_X, 246 + (i - SET_SIZE) * 66, CARD_W, 66 };
-        return { CARD_X, 444 + (i - SET_VIS) * 50, CARD_W, 50 };
+        if (i < SET_EXTRA) return { CARD_X, 246 + (i - SET_SIZE) * 66, CARD_W, 66 };
+        return { CARD_X, 444 + (i - SET_EXTRA) * 50, CARD_W, 50 };
     }
     if (g_page == PAGE_EXTRA) return { CARD_X, 96 + i * 62, CARD_W, 62 };
     if (g_page == PAGE_VIDEO) return { CARD_X, 96 + i * 62, CARD_W, 62 };
@@ -690,7 +682,6 @@ const char *rowName(int i, const char **value) {
             case SET_SIZE:   return TR("Ukuran kapsul", "Capsule size");
             case SET_MALPHA: return TR("Kepekatan menu", "Menu opacity");
             case SET_CALPHA: return TR("Kepekatan kapsul", "Capsule opacity");
-            case SET_VIS:    return TR("Kapsul di rekaman", "Capsule in video");
             case SET_VIDEO:  *value = ">"; return "Video";
             case SET_EXTRA:  *value = ">"; return TR("Tambahan", "Extras");
             default:         *value = g_lang ? "English" : "Indonesia"; return TR("Bahasa", "Language");
@@ -899,7 +890,7 @@ void drawMenu(tsl::gfx::Renderer *r) {
     const bool more = g_page == PAGE_MORE;
     const bool video = g_page == PAGE_VIDEO, extra = g_page == PAGE_EXTRA, root = !more && !video && !extra;
     r->drawString(extra ? TR("Tambahan", "Extras") : video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.7.2  -  MZee", false, 22, 80, 18, g_th.sub);
+    r->drawString("v0.7.3  -  MZee", false, 22, 80, 18, g_th.sub);
     if (root && g_freeBytes >= 0) {
         bool full = sdFull();
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
@@ -942,8 +933,8 @@ void drawMenu(tsl::gfx::Renderer *r) {
                 roundRect(r, left + at - 8, top - 5, 16, 16, 8, WHITE);
             } else {
                 r->drawString(name, false, b.x + 18, b.y + b.h / 2 + 8, 23, g_th.text);
-                if ((more && i == SET_VIS) || (extra && (i == EX_FADE || i == EX_LOCK)))
-                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, !extra ? g_vis : i == EX_FADE ? g_fade : g_keysNeedHud);
+                if (extra && (i == EX_FADE || i == EX_LOCK))
+                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, i == EX_FADE ? g_fade : g_keysNeedHud);
                 else if (value)
                     textRight(r, value, b.x + b.w - 18, b.y + b.h / 2 + 8, 21, g_th.value);
             }
@@ -1044,8 +1035,7 @@ public:
             }
             size = mini ? 30 : (limit >= 3600 || s >= 3600) ? 30 : 36;
         } else {
-            // idle reads 00:00, not "REC": the first recorded frames can still show the idle capsule
-            snprintf(line, sizeof(line), "%s", LIMITS[g_limit] && !mini ? LIMIT_NAMES[g_lang][g_limit] : "00:00");
+            snprintf(line, sizeof(line), "%s", LIMITS[g_limit] && !mini ? LIMIT_NAMES[g_lang][g_limit] : "REC");
             if (!LIMITS[g_limit] || mini) size = mini ? 30 : 36;
         }
         char shape[64];
@@ -1053,12 +1043,10 @@ public:
         if (rec)
             for (char *p = shape; *p; p++) if (*p >= '0' && *p <= '9') *p = '0';
         const auto z = [](float v) { return zoomed(v); };
-        // Recording with the capsule in the video: only the numbers, no buttons or light.
-        const bool bare = rec && g_vis && !g_edit;
         const float px = size * zoom();
         const s32 textW = textWidth(r, shape, px), h = capH();
         // Idle: the same gap (18) between the button and the text as between the text and the end.
-        g_capW = std::min<s32>(textW + z(bare ? (mini ? 32 : 48) : mini ? 60 : rec ? 190 : 102), FB_W);
+        g_capW = std::min<s32>(textW + z(mini ? 60 : rec ? 190 : 102), FB_W);
 
         const s32 x = std::min<s32>(g_offX, FB_W - g_capW), y = g_offY;
         const s32 round = z(box ? 10 : mini ? 16 : 36), button = z(box ? 10 : 30);
@@ -1073,9 +1061,7 @@ public:
             r->drawString(line, false, tx, middle, px, timer);
         };
         roundRect(r, x, y, g_capW, h, round, faded(g_th.bg, dimmed ? 0 : g_capLevel), true);
-        if (bare) {
-            if (!g_paused || blinkOn) time(x + z(mini ? 16 : 24));
-        } else if (mini) {
+        if (mini) {
             if (!rec || g_paused || blinkOn) roundRect(r, x + z(16), y + z(19), z(14), z(14), z(7), (g_paused ? WARN : RED));
             if (!g_paused || blinkOn) time(x + z(40));
         } else if (rec) {
@@ -1231,11 +1217,7 @@ class HudGui : public tsl::Gui {
             if (row == SET_THEME)      openPick(PK_THEME);
             else if (row == SET_SHAPE) openPick(PK_SHAPE);
             else if (row == SET_POS)   openPick(PK_POS);
-            else if (row == SET_VIS) {
-                g_vis = !g_vis;
-                writeNumber("sdmc:/config/nxrec/record_vis.txt", g_vis);
-                applyVisibility();
-            } else if (row == SET_LANG) openPick(PK_LANG);
+            else if (row == SET_LANG) openPick(PK_LANG);
             return;
         }
         if (row == ROW_RECORD)        { command(); openMenu(false); }
@@ -1341,8 +1323,7 @@ class HudGui : public tsl::Gui {
             tapMenu(m_lastX, m_lastY);
         } else if (!g_edit) {
             s32 x = (m_lastX - g_x) / (scale() * zoom());
-            // no buttons to hit while only the numbers show: a tap opens the menu
-            if (g_shape == SHAPE_TIME || (g_vis && (g_recording || g_starting))) openMenu(true);
+            if (g_shape == SHAPE_TIME)               openMenu(true);
             else if (x < 70)                         command();
             else if (g_recording && x < 140)         pause();
             else                                     openMenu(true);

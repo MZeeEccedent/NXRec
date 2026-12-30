@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3
+- HUD: removed "Capsule in video". The capsule is never recorded, as recordings with it came out green or stuck
+- HUD: the idle capsule reads "REC" again
+- Gallery: smoother 60 fps playback (decoder threads spread over the cores, lighter decoding for 60 fps)
+- Gallery: a note before playing a 60 fps video, and a 30/60fps label in the grid and list
+
 ## 0.7.2
 - HUD: while recording with the capsule shown in the video, every shape shows only the numbers; the buttons come back when recording stops or when the option is off. A tap opens the menu
 

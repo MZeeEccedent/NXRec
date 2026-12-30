@@ -9,14 +9,14 @@ TARGET      := NXRec
 BUILD       := build
 APP_TITLE   := NXRec Gallery
 APP_AUTHOR  := MZee
-APP_VERSION := 0.7.2
+APP_VERSION := 0.7.3
 
 PKGS     := sdl2 SDL2_ttf libavformat libavcodec libavutil
 PKGCONF  := PKG_CONFIG_PATH=$(PORTLIBS)/lib/pkgconfig pkg-config
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS   := -Wall -O2 -ffunction-sections $(ARCH) $(INCLUDE) -D__SWITCH__ $(shell $(PKGCONF) --cflags $(PKGS))
 ASFLAGS  := $(ARCH)
-LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
+LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) -Wl,--gc-sections -Wl,--wrap=pthread_create -Wl,-Map,$(notdir $*.map)
 LIBS     := $(shell $(PKGCONF) --libs --static $(PKGS)) -lnx -lm
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
@@ -25,7 +25,7 @@ export OUTPUT   := $(CURDIR)/$(TARGET)
 export TOPDIR   := $(CURDIR)
 export VPATH    := $(CURDIR)/source
 export DEPSDIR  := $(CURDIR)/$(BUILD)
-export OFILES   := main.o qrcodegen.o
+export OFILES   := main.o qrcodegen.o threads.o
 export LD       := $(CXX)
 export INCLUDE  := $(foreach d,$(LIBDIRS),-I$(d)/include)
 export LIBPATHS := $(foreach d,$(LIBDIRS),-L$(d)/lib)
