@@ -133,3 +133,40 @@ static bool photo_start(const AVFrame *f, const char *folder, const char *name, 
     if (!g_photo.thread) { av_frame_free(&g_photo.frame); SDL_AtomicSet(&g_photo.state, 0); return false; }
     return true;
 }
+
+// A saved photo as a picture. BMP is read by SDL; JPEG goes straight to the decoder.
+static SDL_Surface *photo_load(const char *path) {
+    const size_t len = strlen(path);
+    if (len > 4 && !strcmp(path + len - 4, ".bmp")) return SDL_LoadBMP(path);
+    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_MJPEG);
+    FILE *in = codec ? fopen(path, "rb") : NULL;
+    if (!in) return NULL;
+    SDL_Surface *out = NULL;
+    AVCodecContext *c = avcodec_alloc_context3(codec);
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *f = av_frame_alloc();
+    fseek(in, 0, SEEK_END);
+    const long size = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    if (c && pkt && f && size > 0 && size < 8 * 1024 * 1024 && av_new_packet(pkt, (int)size) == 0 &&
+        fread(pkt->data, 1, size, in) == (size_t)size && avcodec_open2(c, codec, NULL) == 0 &&
+        avcodec_send_packet(c, pkt) == 0 && avcodec_send_packet(c, NULL) == 0 && avcodec_receive_frame(c, f) == 0 &&
+        (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P))
+        out = SDL_CreateRGBSurfaceWithFormat(0, f->width, f->height, 24, SDL_PIXELFORMAT_BGR24);
+    for (int j = 0; out && j < f->height; j++) {
+        const uint8_t *y = f->data[0] + j * f->linesize[0];
+        const uint8_t *u = f->data[1] + j / 2 * f->linesize[1], *v = f->data[2] + j / 2 * f->linesize[2];
+        uint8_t *line = (uint8_t *)out->pixels + j * out->pitch;
+        for (int i = 0; i < f->width; i++) {             // full range, BT.709
+            const int l = y[i] * 256 + 128, d = u[i / 2] - 128, e = v[i / 2] - 128;
+            line[i * 3]     = photo_clip((l + 475 * d) >> 8);
+            line[i * 3 + 1] = photo_clip((l - 48 * d - 120 * e) >> 8);
+            line[i * 3 + 2] = photo_clip((l + 403 * e) >> 8);
+        }
+    }
+    av_frame_free(&f);
+    av_packet_free(&pkt);
+    avcodec_free_context(&c);
+    fclose(in);
+    return out;
+}

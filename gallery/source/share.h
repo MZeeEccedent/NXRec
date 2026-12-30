@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include <SDL.h>
 #include "mp4.h"
-#include "../../common/names.h"
+#include "library.h"
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -25,7 +25,8 @@
 
 typedef struct {
     char         name[128];
-    const Mp4   *mp4;
+    const Mp4   *mp4;                    // NULL for a photo, sent as the file it is
+    char         path[256];              // of a photo
     long long    size, reached;
     long long    part[SHARE_PARTS][2];   // byte ranges the phone is known to have
     int          parts, seconds;
@@ -158,17 +159,26 @@ static void share_page(int fd, bool head) {
         ".chips b{background:#262935;border-radius:20px;padding:6px 12px;font-size:13px;font-weight:500}"
         ".go{display:block;text-align:center;background:#e92d4e;color:#fff;text-decoration:none;font-size:18px;font-weight:600;padding:16px;border-radius:16px}"
         "small{display:block;text-align:center;color:#6e7180;margin-top:14px}</style>"
-        "<main><header><i>&#9679;</i> NXRec &middot; %d video</header>",
+        "<main><header><i>&#9679;</i> NXRec &middot; %d file</header>",
         en ? "en" : "id", g_share.count);
     for (int i = 0; i < g_share.count && n < cap; i++) {
         const ShareFile *file = &g_share.file[i];
         char title[256], when[64] = "", length[32] = "", poster[64] = "";
         NxName f;
-        const int known = nx_parse_name(file->name, &f);
+        const int known = item_parse(file->name, &f, NULL);
         share_html(title, sizeof(title), known && f.title[0] ? f.title : en ? "NXRec video" : "Rekaman NXRec");
         if (known) snprintf(when, sizeof(when), "%d %s %d &middot; %02d:%02d", f.day, month[en][f.month - 1], f.year, f.hour, f.min);
         if (file->seconds > 0) snprintf(length, sizeof(length), "<b>%d:%02d</b>", file->seconds / 60, file->seconds % 60);
         if (file->bmp) snprintf(poster, sizeof(poster), "poster='/%s/%d/thumb.bmp'", g_share.token, i);
+        if (!file->mp4) {
+            n += snprintf(body + n, cap - n,
+                "<div class=card><img style='display:block;width:100%%' src='/%s/%d/view'>"
+                "<div class=info><h1>%s</h1><p>%s</p><div class=chips><b>%.1f MB</b><b>%s</b></div>"
+                "<a class=go href='/%s/%d/get' download>&#8595; %s</a></div></div>",
+                g_share.token, i, title, when, file->size / 1048576.0, strstr(file->name, ".bmp") ? "BMP" : "JPG",
+                g_share.token, i, en ? "Download" : "Unduh");
+            continue;
+        }
         n += snprintf(body + n, cap - n,
             "<div class=card><video controls playsinline preload=none controlslist=nodownload %s src='/%s/%d/view'></video>"
             "<div class=info><h1>%s</h1><p>%s</p><div class=chips>%s<b>%.1f MB</b><b>MP4</b></div>"
@@ -228,7 +238,10 @@ static void share_file(int fd, ShareFile *file, const char *request, bool head, 
         if (seen) share_cover(file, 0, from);
     }
     Mp4Reader reader;
-    const bool ready = mp4_reader_open(&reader, file->mp4);
+    FILE *photo = NULL;
+    bool ready;
+    if (file->mp4) ready = mp4_reader_open(&reader, file->mp4);
+    else           ready = (photo = fopen(file->path, "rb")) != NULL;
     char *buf = (char *)malloc(SHARE_CHUNK);
     if (ready && buf) {
         char wide[400], plain[128];
@@ -236,10 +249,11 @@ static void share_file(int fd, ShareFile *file, const char *request, bool head, 
         snprintf(plain, sizeof(plain), "%s", file->name);
         for (char *p = plain; *p; p++) if ((unsigned char)*p >= 0x80 || *p == '"') *p = '_';
         char head_text[1024];
-        int t = snprintf(head_text, sizeof(head_text), "HTTP/1.1 %s\r\nContent-Type: video/mp4\r\n"
+        const char *kind = file->mp4 ? "video/mp4" : strstr(file->name, ".bmp") ? "image/bmp" : "image/jpeg";
+        int t = snprintf(head_text, sizeof(head_text), "HTTP/1.1 %s\r\nContent-Type: %s\r\n"
                          "Content-Disposition: %s; filename=\"%s\"; filename*=UTF-8''%s\r\nAccept-Ranges: bytes\r\n"
                          "Content-Length: %lld\r\nConnection: close\r\n",
-                         partial ? "206 Partial Content" : "200 OK", preview ? "inline" : "attachment", plain, wide, to - from + 1);
+                         partial ? "206 Partial Content" : "200 OK", kind, preview ? "inline" : "attachment", plain, wide, to - from + 1);
         if (partial)
             t += snprintf(head_text + t, sizeof(head_text) - t, "Content-Range: bytes %lld-%lld/%lld\r\n", from, to, file->size);
         t += snprintf(head_text + t, sizeof(head_text) - t, "\r\n");
@@ -247,7 +261,10 @@ static void share_file(int fd, ShareFile *file, const char *request, bool head, 
             long long at = from;
             while (at <= to) {
                 const long long left = to - at + 1;
-                size_t n = mp4_read(file->mp4, &reader, at, (uint8_t *)buf, left < SHARE_CHUNK ? (size_t)left : SHARE_CHUNK);
+                const size_t want = left < SHARE_CHUNK ? (size_t)left : SHARE_CHUNK;
+                size_t n = 0;
+                if (file->mp4)                             n = mp4_read(file->mp4, &reader, at, (uint8_t *)buf, want);
+                else if (fseeko(photo, at, SEEK_SET) == 0) n = fread(buf, 1, want, photo);
                 if (!n || !share_send(fd, buf, n)) break;
                 at += n;
                 if (preview) continue;
@@ -266,7 +283,8 @@ static void share_file(int fd, ShareFile *file, const char *request, bool head, 
         }
     }
     free(buf);
-    mp4_reader_close(&reader);
+    if (photo) fclose(photo);
+    if (file->mp4) mp4_reader_close(&reader);
 }
 
 static int share_client(void *arg) {
@@ -356,6 +374,17 @@ static bool share_add(const Mp4 *mp4, const char *name, int seconds,
     f->size = (long long)mp4->total;
     f->seconds = seconds;
     f->bmp = y ? share_bmp(y, u, v, w, h, &f->bmp_len) : NULL;
+    return true;
+}
+
+// A photo is sent as it lies on the card. False if it cannot be read.
+static bool share_add_photo(const char *path, const char *name) {
+    struct stat st;
+    if (g_share.thread || g_share.count >= SHARE_MAX_FILES || stat(path, &st) != 0 || st.st_size <= 0) return false;
+    ShareFile *f = &g_share.file[g_share.count++];
+    snprintf(f->name, sizeof(f->name), "%s", name);
+    snprintf(f->path, sizeof(f->path), "%s", path);
+    f->size = (long long)st.st_size;
     return true;
 }
 

@@ -29,14 +29,13 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 - English and Indonesian
 
 **Gallery (homebrew app)**
-- Plays recordings on the console
-- Browse by month, by game, or all at once; newest or oldest first
-- Three grid sizes
-- Dark, light and OLED black themes with three accent colors
-- Clean player screen: show or hide the controls with a tap
-- Send up to 10 videos to your phone as MP4 over Wi-Fi with one QR code, with previews, optionally deleting them after sending
-- Cut a clip without re-encoding, save a photo from a video, play at 0.5x or 2x
-- Lock videos against deletion, and see how much space they use
+- Videos and photos together, as a grid, as folders (by game or month) or as a list
+- Filter by type, game or month; newest or oldest first
+- Full screen viewer with a button bar and a side menu (send, cut, photo, speed, lock, info, delete)
+- Cut a clip on a picture timeline, without re-encoding
+- Delete or send several files at once; the delete screen shows the space you get back
+- Send up to 10 videos or photos to your phone over Wi-Fi with one QR code, optionally deleting them after sending
+- Dark, light and OLED black themes with three accent colors; touch and buttons
 
 ## Requirements
 - Nintendo Switch running Atmosphère (developed on firmware 23.0.1, Atmosphère 1.12.3)

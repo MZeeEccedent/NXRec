@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+- Gallery rebuilt in the style of the console's Album: videos and photos together
+- Grid, folder (by game or month) and list views; filter by type, game or month
+- Full screen viewer with a bottom button bar and a side menu
+- New clip editor with a picture timeline and two handles, by touch or buttons
+- Delete several files at once, with the freed space shown; send photos to the phone too
+- Settings show only what matters where you are
+- HUD: option to trim the first 0.5 s when the capsule is recorded, so "REC" is not seen
+- HUD: the idle capsule reads "REC" again
+
 ## 0.6.3
 - HUD: the idle capsule reads 00:00 instead of "REC", so "REC" no longer appears at the start of a video
 

@@ -267,7 +267,7 @@ static void player_seek(Player *p, int64_t ms) {
 #define THUMB_H 216
 
 // Decodes the first picture of a recording into a small YUV420 image.
-static bool thumb_decode(const char *path, uint8_t *y, uint8_t *u, uint8_t *v) {
+static bool thumb_decode_at(const char *path, int64_t ms, uint8_t *y, uint8_t *u, uint8_t *v) {
     char url[160];
     snprintf(url, sizeof(url), "file:%s", path);
     AVFormatContext *fmt = NULL;
@@ -280,6 +280,7 @@ static bool thumb_decode(const char *path, uint8_t *y, uint8_t *u, uint8_t *v) {
     AVFrame *f = av_frame_alloc();
     bool ok = false;
     if (dec && pkt && f) {
+        if (ms > 0) av_seek_frame(fmt, -1, ms * 1000, AVSEEK_FLAG_BACKWARD);
         for (int i = 0; i < 200 && !ok && av_read_frame(fmt, pkt) >= 0; i++) {
             if (pkt->stream_index == vi && avcodec_send_packet(dec, pkt) == 0)
                 ok = avcodec_receive_frame(dec, f) == 0;
@@ -309,3 +310,5 @@ static bool thumb_decode(const char *path, uint8_t *y, uint8_t *u, uint8_t *v) {
     avformat_close_input(&fmt);
     return ok;
 }
+
+static bool thumb_decode(const char *path, uint8_t *y, uint8_t *u, uint8_t *v) { return thumb_decode_at(path, 0, y, u, v); }
