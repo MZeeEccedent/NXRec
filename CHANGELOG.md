@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+- Record keys now start a recording only while the HUD is on screen (can be turned off in More > Extras)
+- HUD: the capsule switches to 00:00 much sooner after pressing the keys
+- HUD: the instruction card keeps one size while you resize the capsule
+- Gallery: the console can sleep again while a video is paused or finished
+
 ## 0.6.1
 - HUD: fixed the capsule flashing while recording
 - HUD: fixed "Custom" position showing only a dark screen (the dimming is removed)

@@ -1,4 +1,4 @@
-// NXRec HUD v0.6.1 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
+// NXRec HUD v0.6.2 by MZee: Tesla/Ultrahand style panel, recording list, draggable capsule. Hidden from recordings unless chosen.
 #define TESLA_INIT_IMPL
 #include <tesla.hpp>
 #include <cstdio>
@@ -55,7 +55,7 @@ const int KEY_PAIRS[][2] = { { 0, 1 }, { 5, 15 }, { 4, 3 }, { 9, 8 }, { 7, 6 }, 
 enum { PAGE_MAIN, PAGE_MORE, PAGE_PICK, PAGE_LIST, PAGE_VIDEO, PAGE_EXTRA };
 enum { ROW_RECORD, ROW_PAUSE, ROW_FILES, ROW_CAPSULE, ROW_LIMIT, ROW_SPLIT, ROW_RECKEY, ROW_PAUSEKEY, ROW_MORE, ROW_QUIT, MAIN_ROWS };
 enum { SET_THEME, SET_SHAPE, SET_POS, SET_SIZE, SET_MALPHA, SET_CALPHA, SET_VIS, SET_EXTRA, SET_VIDEO, SET_LANG, SET_ROWS };
-enum { EX_FADE, EX_VIBE, EX_FREE, EX_ROWS };
+enum { EX_FADE, EX_VIBE, EX_FREE, EX_LOCK, EX_ROWS };
 enum { VID_FPS, VID_RATE, VID_ROWS };
 enum { PK_LIMIT, PK_SPLIT, PK_RECKEY, PK_PAUSEKEY, PK_THEME, PK_SHAPE, PK_POS, PK_LANG, PK_VIBE, PK_FREE };
 
@@ -84,6 +84,7 @@ struct Saved { s32 x, y; int pos, size, shape, level; } g_before;
 constexpr s32 HINT_W = 340, HINT_H = 172;
 u64  g_ultraCombo = 0;                               // the Ultrahand key combo, to warn about clashes
 int  g_starting = 0;                                 // frames left to show 00:00 while the recorder starts
+bool g_keysNeedHud = true;                           // record keys only work with the HUD on screen
 s32  g_x = 0, g_y = 0;                               // capsule position, 1280x720 screen
 s32  g_offX = 0, g_offY = 0;                         // capsule position inside the framebuffer
 float g_layerScale = 1.0f;
@@ -165,8 +166,17 @@ tsl::Color cardColor()  { return faded(g_th.card, std::min(ALPHA_LEVELS, g_menuL
 
 const char *posFile() { return g_docked ? "sdmc:/config/nxrec/pos_dock.txt" : "sdmc:/config/nxrec/pos_hand.txt"; }
 
-void refresh() {
-    tsl::hlp::doWithSDCardHandle([] {
+// Tells the recorder that the HUD is on screen.
+void markOpen(bool open) {
+    tsl::hlp::doWithSDCardHandle([open] {
+        const char *path = "sdmc:/config/nxrec/hud_open.txt";
+        if (!open) remove(path);
+        else if (FILE *f = fopen(path, "w")) fclose(f);
+    });
+}
+
+void refresh(bool space = true) {
+    tsl::hlp::doWithSDCardHandle([space] {
         if (FILE *f = fopen("sdmc:/config/nxrec/hud.txt", "r")) {
             int state = 0;
             unsigned long long ts = 0;
@@ -174,7 +184,10 @@ void refresh() {
             char name[NX_NAME_MAX] = "-";
             if (fscanf(f, "%d %llu %u %u %159[^\r\n]", &state, &ts, &limit, &elapsed, name) == 5) {
                 strcpy(g_current, "-");
-                g_recording = state != 0;
+                g_recording = state == 1 || state == 2;
+                static bool remote = false;          // start seen from the recorder, not yet running
+                if (state == 3) { g_starting = 240; remote = true; }
+                else if (remote) { g_starting = 0; remote = false; }
                 g_paused = state == 2;
                 g_start = ts;
                 g_activeLimit = limit;
@@ -183,6 +196,7 @@ void refresh() {
             }
             fclose(f);
         }
+        if (!space) return;
         FsFileSystem *fs = fsdevGetDeviceFileSystem("sdmc");
         if (!fs || R_FAILED(fsFsGetFreeSpace(fs, "/", &g_freeBytes))) g_freeBytes = -1;
     });
@@ -370,8 +384,10 @@ void writePair(const char *path, int a, int b) {
 
 // The layer is as tall as the screen at 100 %, so it cannot grow further: above that the capsule
 // itself is drawn bigger inside it.
-float scale() { return std::min(SCALES[g_size], 1.0f); }             // of the layer
-float zoom()  { return std::max(SCALES[g_size], 1.0f); }             // of the drawing
+// While placing by hand the layer stays at 100 % and only the capsule is drawn smaller or
+// bigger, so the instruction card keeps one size.
+float scale() { return g_edit ? 1.0f : std::min(SCALES[g_size], 1.0f); }          // of the layer
+float zoom()  { return g_edit ? SCALES[g_size] : std::max(SCALES[g_size], 1.0f); }  // of the drawing
 s32 zoomed(float v) { return (s32)(v * zoom() + 0.5f); }
 s32 capH() { return zoomed(g_shape == SHAPE_TIME ? 52 : 72); }       // its width follows the text
 bool sdFull() { return g_freeBytes >= 0 && g_freeBytes < ((s64)MIN_FREE[g_minFree] << 20); }
@@ -459,6 +475,7 @@ void loadSettings() {
         if (number("sdmc:/config/nxrec/lang.txt", v))       g_lang = v == 1;
         if (number("sdmc:/config/nxrec/record_vis.txt", v)) g_vis = v != 0;
         if (number("sdmc:/config/nxrec/fade.txt", v))       g_fade = v != 0;
+        if (number("sdmc:/config/nxrec/combo_lock.txt", v)) g_keysNeedHud = v != 0;
         if (number("sdmc:/config/nxrec/vibe.txt", v) && v < 4) g_vibe = v;
         if (number("sdmc:/config/nxrec/minfree.txt", v))
             for (int i = 0; i < 3; i++) if (MIN_FREE[i] == v) g_minFree = i;
@@ -490,7 +507,9 @@ bool docked() {
 // Placing the capsule: the game gets no input, and nothing is kept until A.
 void endEdit(bool keep) {
     if (!g_edit) return;
+    const float was = scale();
     g_edit = false;
+    g_capW = g_capW * was / scale();       // same size on screen, in the new units
     if (keep) {
         savePosition();
         writeNumber("sdmc:/config/nxrec/shape.txt", g_shape);
@@ -507,7 +526,9 @@ void endEdit(bool keep) {
 
 void startEdit() {
     g_before = { g_x, g_y, g_pos, g_size, g_shape, g_capLevel };
+    const float was = scale();
     g_edit = true;
+    g_capW = g_capW * was / scale();
     g_menu = false;
     g_page = PAGE_MAIN;
     tsl::hlp::requestForeground(true);
@@ -678,6 +699,7 @@ const char *rowName(int i, const char **value) {
     if (g_page == PAGE_EXTRA) {
         if (i == EX_FADE) return TR("Kapsul memudar", "Fade capsule");
         if (i == EX_VIBE) { *value = VIBE_NAMES[g_lang][g_vibe]; return TR("Getar", "Vibration"); }
+        if (i == EX_LOCK) return TR("Kombo perlu HUD", "Keys need HUD");
         *value = FREE_NAMES[g_minFree];
         return TR("Stop jika sisa SD", "Stop when SD has");
     }
@@ -877,7 +899,7 @@ void drawMenu(tsl::gfx::Renderer *r) {
     const bool more = g_page == PAGE_MORE;
     const bool video = g_page == PAGE_VIDEO, extra = g_page == PAGE_EXTRA, root = !more && !video && !extra;
     r->drawString(extra ? TR("Tambahan", "Extras") : video ? "Video" : more ? TR("Lainnya", "More") : "NXRec", false, 22, 52, 36, g_th.text);
-    r->drawString("v0.6.1  -  MZee", false, 22, 80, 18, g_th.sub);
+    r->drawString("v0.6.2  -  MZee", false, 22, 80, 18, g_th.sub);
     if (root && g_freeBytes >= 0) {
         bool full = sdFull();
         if (full) snprintf(line, sizeof(line), "%s", TR("SD penuh!", "SD full!"));
@@ -920,8 +942,8 @@ void drawMenu(tsl::gfx::Renderer *r) {
                 roundRect(r, left + at - 8, top - 5, 16, 16, 8, WHITE);
             } else {
                 r->drawString(name, false, b.x + 18, b.y + b.h / 2 + 8, 23, g_th.text);
-                if ((more && i == SET_VIS) || (extra && i == EX_FADE))
-                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, extra ? g_fade : g_vis);
+                if ((more && i == SET_VIS) || (extra && (i == EX_FADE || i == EX_LOCK)))
+                    toggle(r, b.x + b.w - 74, b.y + b.h / 2 - 14, !extra ? g_vis : i == EX_FADE ? g_fade : g_keysNeedHud);
                 else if (value)
                     textRight(r, value, b.x + b.w - 18, b.y + b.h / 2 + 8, 21, g_th.value);
             }
@@ -930,10 +952,12 @@ void drawMenu(tsl::gfx::Renderer *r) {
     }
     if (video) drawVideoNotes(r);
     if (extra) {
-        const char *const id[] = { "Memudar 3 detik setelah disentuh", "saat merekam. Timer tetap jelas.", "Getar: mulai, jeda, dan berhenti." };
-        const char *const en[] = { "Fades 3 seconds after a touch while", "recording. The timer stays clear.", "Vibration: start, pause and stop." };
-        for (int i = 0; i < 3; i++)
-            r->drawString(TR(id[i], en[i]), false, 26, 320 + i * 27, 20, g_th.sub);
+        const char *const id[] = { "Memudar 3 detik setelah disentuh", "saat merekam. Timer tetap jelas.", "Getar: mulai, jeda, dan berhenti.",
+                                   "Kombo perlu HUD: tombol rekam hanya", "jalan saat kapsul tampil." };
+        const char *const en[] = { "Fades 3 seconds after a touch while", "recording. The timer stays clear.", "Vibration: start, pause and stop.",
+                                   "Keys need HUD: record keys only work", "while the capsule is shown." };
+        for (int i = 0; i < 5; i++)
+            r->drawString(TR(id[i], en[i]), false, 26, 382 + i * 27, 20, g_th.sub);
     }
     footer(r, "\uE0E1  Back", "\uE0E0  OK");
 }
@@ -1190,7 +1214,10 @@ class HudGui : public tsl::Gui {
         }
         if (g_page == PAGE_EXTRA) {
             if (row == EX_FADE) { g_fade = !g_fade; writeNumber("sdmc:/config/nxrec/fade.txt", g_fade); }
-            else openPick(row == EX_VIBE ? PK_VIBE : PK_FREE);
+            else if (row == EX_LOCK) {
+                g_keysNeedHud = !g_keysNeedHud;
+                writeNumber("sdmc:/config/nxrec/combo_lock.txt", g_keysNeedHud);
+            } else openPick(row == EX_VIBE ? PK_VIBE : PK_FREE);
             return;
         }
         if (g_page == PAGE_MORE) {
@@ -1382,6 +1409,7 @@ public:
         loadSettings();
         loadTheme();
         loadPosition();
+        markOpen(true);
         refresh();
         place();
         return new HudElement();
@@ -1396,7 +1424,8 @@ public:
                 place();
             }
         }
-        if (m_frame % (m_fast ? 12 : 60) == 0) refresh();
+        // often, so the capsule follows the record keys; free space only once a second
+        if (m_frame % 10 == 0) refresh(m_frame % 60 == 0);
         if (m_fast) m_fast--;
         if (g_starting && (g_recording || --g_starting == 0)) g_starting = 0;
         m_frame++;
@@ -1450,13 +1479,14 @@ public:
 class HudOverlay : public tsl::Overlay {
 public:
     void initServices() override { timeInitialize(); apmInitialize(); }
-    void exitServices() override { apmExit(); timeExit(); }
+    void exitServices() override { markOpen(false); apmExit(); timeExit(); }
     // Shown again after being hidden with the Tesla combo: bring the menu back
     void onShow() override {
+        markOpen(true);
         if (m_shown) openMenu(true);
         m_shown = true;
     }
-    void onHide() override { endEdit(false); }
+    void onHide() override { endEdit(false); markOpen(false); }
     std::unique_ptr<tsl::Gui> loadInitialGui() override { return initially<HudGui>(); }
 private:
     bool m_shown = false;

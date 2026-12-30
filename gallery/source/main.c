@@ -524,7 +524,7 @@ static void draw_settings(int row) {
     box(x + PANEL_W, 0, 1280 - x - PANEL_W, 720, 0, 0, 0, 80);
     fill(x, 0, PANEL_W, 720, TH.card);
     text(g_big, x + 28, 20, TH.text, TR("Pengaturan", "Settings"));
-    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.1 - MZee"), 31, TH.sub, "v0.6.1 - MZee");
+    text(g_small, x + PANEL_W - 28 - text_width(g_small, "v0.6.2 - MZee"), 31, TH.sub, "v0.6.2 - MZee");
     fill(x + 18, 70, PANEL_W - 36, 1, TH.field);
     for (int i = 0; i < SET_ROWS; i++) {
         int y = SET_Y + i * SET_STEP;
@@ -1032,6 +1032,7 @@ int main(void) {
                 }
             }
             if (save) {
+                appletSetMediaPlaybackState(true);       // stay on while the clip is copied
                 const int64_t from = edit.from < 0 ? 0 : edit.from, to = edit.to < 0 ? player.dur_ms : edit.to;
                 char target[512];
                 if ((edit.from < 0 && edit.to < 0) || to - from < 1000) {
@@ -1076,6 +1077,9 @@ int main(void) {
             }
             if (edit.cutting) osd = 240;
             else if (osd > 0 && !player.paused) osd--;
+            // the console may sleep while the video is paused or has ended
+            static int awake = -1;
+            if (awake != !player.paused) { awake = !player.paused; appletSetMediaPlaybackState(awake); }
             draw_player(&player, tex, title, osd > 0, &edit);
             continue;
         }

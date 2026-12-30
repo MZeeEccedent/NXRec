@@ -9,7 +9,7 @@ TARGET      := NXRec
 BUILD       := build
 APP_TITLE   := NXRec Gallery
 APP_AUTHOR  := MZee
-APP_VERSION := 0.6.1
+APP_VERSION := 0.6.2
 
 PKGS     := sdl2 SDL2_ttf libavformat libavcodec libavutil
 PKGCONF  := PKG_CONFIG_PATH=$(PORTLIBS)/lib/pkgconfig pkg-config

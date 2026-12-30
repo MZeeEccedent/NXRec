@@ -289,6 +289,8 @@ static uint64_t recorded_ms(uint64_t t) {
 
 // "state startTime limit elapsed file"; state 0 = idle, 1 = recording, 2 = paused
 // Fails while the overlay is reading the file, so the caller tries again.
+#define HUD_OPEN_PATH "sdmc:/config/nxrec/hud_open.txt"
+
 static bool write_hud(int state) {
     FILE *f = fopen("sdmc:/config/nxrec/hud.txt", "w");
     if (!f) return false;
@@ -560,6 +562,7 @@ int main(void) {
     mkdir("sdmc:/videos/NXRec", 0777);
     write_hud(0);                    // clear state left over from a crash
     remove("sdmc:/config/nxrec/cmd.txt");
+    remove(HUD_OPEN_PATH);           // set again by the HUD when it is on screen
 
     mutexInit(&g_mkv_mutex);
     mutexInit(&g_disk_mutex);
@@ -595,7 +598,11 @@ int main(void) {
             padUpdate(&pad);
             u64 buttons = padGetButtons(&pad);
             if (triggered(&rec_trigger, buttons, &NX_KEY_LIST[g_rec_key], t)) {
-                if (g_want) stop_recording(); else start_recording();
+                // Starting by keys can be limited to when the HUD is on screen; stopping always works.
+                struct stat hud_file;
+                if (g_want) stop_recording();
+                else if (!read_setting("sdmc:/config/nxrec/combo_lock.txt", 1) || stat(HUD_OPEN_PATH, &hud_file) == 0)
+                    start_recording();
             }
             if (triggered(&pause_trigger, buttons, &NX_KEY_LIST[g_pause_key], t)) set_pause(!g_paused);
         }
@@ -610,9 +617,9 @@ int main(void) {
                 if (sd_free_mb() < g_min_free_mb) stop_recording();
             }
         }
-        int state = (g_want && g_mkv.is_open) ? (g_paused ? 2 : 1) : 0;
+        int state = !g_want ? 0 : !g_mkv.is_open ? 3 : g_paused ? 2 : 1;   // 3: starting
         if (state != hud || (state && strcmp(hud_name, g_name) != 0)) {
-            bool began = state && !hud;
+            bool began = (state == 1 || state == 2) && hud != 1 && hud != 2;
             if (write_hud(state)) {              // otherwise retry on the next pass
                 hud = state;
                 memcpy(hud_name, g_name, sizeof(hud_name));

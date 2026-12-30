@@ -4,6 +4,8 @@ Long gameplay recording for Nintendo Switch on Atmosphère. No PC, no capture ca
 
 NXRec records straight to the microSD card, shows a small on-screen timer capsule so you always know it is running, and ships with a gallery app to watch, manage and share your videos on the console.
 
+> Record keys start a recording only while the NXRec HUD is on screen. Turn this off in More > Extras.
+
 ## Features
 
 **Recorder (sysmodule)**
