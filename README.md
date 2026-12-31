@@ -21,7 +21,6 @@ NXRec records straight to the microSD card, shows a small on-screen timer capsul
 **HUD overlay (Tesla / Ultrahand)**
 - Movable capsule with touch start, stop and pause; three shapes and ten sizes
 - Separate record and pause key combos, including hold-to-trigger choices
-- Choose whether the capsule appears in the video
 - Themes: follow Ultrahand, dark, OLED black or light
 - Adjustable opacity for the menu and the capsule
 - Place, resize and restyle the capsule with the sticks
